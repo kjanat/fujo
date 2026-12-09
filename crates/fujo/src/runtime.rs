@@ -24,6 +24,11 @@ pub struct RunOptions {
     pub parse: ParseOptions,
     pub help: crate::help::HelpOptions,
     pub channel: Option<Output>,
+    /// Force color on or off. When unset, a non-empty `NO_COLOR` disables
+    /// color, `FORCE_COLOR` enables it unless it is `0`, and otherwise color
+    /// follows the terminal outside JSON mode. Both variables are read from
+    /// the injected environment first.
+    pub color: Option<bool>,
 }
 impl std::fmt::Debug for RunOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -71,6 +76,14 @@ pub trait Runtime: Send + Sync {
     fn reader(&self) -> &dyn ConfigReader;
     fn filesystem(&self) -> Arc<dyn FileSystem>;
     fn output(&self, options: OutputOptions) -> Output;
+    /// The terminal's dimensions, when they are known.
+    fn terminal_size(&self) -> Option<crate::output::TerminalSize> {
+        None
+    }
+    /// Every environment variable, for completion callbacks.
+    fn env_vars(&self) -> std::collections::BTreeMap<String, String> {
+        std::collections::BTreeMap::new()
+    }
     fn config_directories(&self) -> crate::config::ConfigDirectories {
         let platform = if cfg!(target_os = "windows") {
             crate::config::Platform::Windows
@@ -142,4 +155,29 @@ impl Runtime for NativeRuntime {
     fn output(&self, options: OutputOptions) -> Output {
         Output::with_writers(io::stdout(), io::stderr(), options)
     }
+    fn terminal_size(&self) -> Option<crate::output::TerminalSize> {
+        native_terminal_size(|name| self.env(name))
+    }
+    fn env_vars(&self) -> std::collections::BTreeMap<String, String> {
+        std::env::vars_os()
+            .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+            .collect()
+    }
+}
+/// The size the operating system reports for the terminal, falling back to
+/// the `COLUMNS` and `LINES` variables.
+fn native_terminal_size(
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<crate::output::TerminalSize> {
+    #[cfg(feature = "terminal-activity")]
+    if let Some((terminal_size::Width(columns), terminal_size::Height(rows))) =
+        terminal_size::terminal_size()
+    {
+        return Some(crate::output::TerminalSize { columns, rows });
+    }
+    let read = |name: &str| env(name)?.trim().parse::<u16>().ok().filter(|n| *n > 0);
+    Some(crate::output::TerminalSize {
+        columns: read("COLUMNS")?,
+        rows: read("LINES")?,
+    })
 }

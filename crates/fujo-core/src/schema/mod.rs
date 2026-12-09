@@ -56,6 +56,9 @@ pub struct StdinBinding {
     pub when: StdinWhen,
     pub consume: StdinConsume,
     pub trim: bool,
+    /// Whether the input also has a flag spelling or positional slot.
+    /// With `false` the input is read from stdin and its other sources only.
+    pub argv: bool,
 }
 impl Default for StdinBinding {
     fn default() -> Self {
@@ -63,10 +66,27 @@ impl Default for StdinBinding {
             when: StdinWhen::DashOrMissing,
             consume: StdinConsume::Exclusive,
             trim: false,
+            argv: true,
         }
     }
 }
 impl StdinBinding {
+    /// A binding without a flag spelling or positional slot.
+    ///
+    /// ```
+    /// use fujo_core::{command::CommandSchema, flag, parse, schema::StdinBinding};
+    /// let secret = flag::string("secret").stdin_with(StdinBinding::stdin_only());
+    /// let command = CommandSchema::new("set").flag(secret.into_schema());
+    /// let error = parse::parse(&command, &["--secret".into(), "x".into()], Default::default());
+    /// assert_eq!(error.unwrap_err().code, "UNKNOWN_FLAG");
+    /// ```
+    pub fn stdin_only() -> Self {
+        Self {
+            when: StdinWhen::Missing,
+            argv: false,
+            ..Self::default()
+        }
+    }
     pub fn reads_dash(self) -> bool {
         self.when != StdinWhen::Missing
     }
@@ -240,6 +260,199 @@ impl From<DirectoryChecks> for PathChecks {
         checks.0
     }
 }
+/// How an empty environment value is treated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EnvEmpty {
+    /// A zero-length value lets resolution continue to the next source.
+    Missing,
+}
+
+/// The largest count an indexed environment family may declare.
+pub const MAX_INDEXED_ENV_COUNT: usize = 10_000;
+const ENV_INDEX_PLACEHOLDER: &str = "{index}";
+
+/// A numbered family of environment variables read as one input's env source.
+///
+/// The count variable decides whether the environment supplied a value and
+/// how many entries it owns. `{index}` in a template stands for the zero-based
+/// entry index.
+///
+/// ```
+/// use fujo_core::schema::IndexedEnv;
+/// let servers = IndexedEnv::values("SERVER_COUNT", "SERVER_{index}");
+/// assert_eq!(servers.member_names(1), ["SERVER_1"]);
+/// let config = IndexedEnv::records("CFG_COUNT", [("key", "CFG_KEY_{index}"), ("value", "CFG_VALUE_{index}")]);
+/// assert_eq!(config.member_names(0), ["CFG_KEY_0", "CFG_VALUE_0"]);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IndexedEnv {
+    pub count: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<(String, String)>,
+}
+impl IndexedEnv {
+    /// A family whose entries are single values.
+    pub fn values(count: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            count: count.into(),
+            value: Some(value.into()),
+            fields: vec![],
+        }
+    }
+    /// A family whose entries are records with one variable per field.
+    pub fn records(
+        count: impl Into<String>,
+        fields: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    ) -> Self {
+        Self {
+            count: count.into(),
+            value: None,
+            fields: fields
+                .into_iter()
+                .map(|(field, template)| (field.into(), template.into()))
+                .collect(),
+        }
+    }
+    /// Member templates in declaration order, with the record field they fill.
+    pub fn members(&self) -> impl Iterator<Item = (Option<&str>, &str)> {
+        self.value.iter().map(|value| (None, value.as_str())).chain(
+            self.fields
+                .iter()
+                .map(|(field, template)| (Some(field.as_str()), template.as_str())),
+        )
+    }
+    /// The logical variable names of one entry.
+    pub fn member_names(&self, index: usize) -> Vec<String> {
+        self.members()
+            .map(|(_, template)| template.replace(ENV_INDEX_PLACEHOLDER, &index.to_string()))
+            .collect()
+    }
+    fn validate(&self) -> Result<()> {
+        let fault = |part: &str, fault: &str| {
+            CliError::new(
+                "INVALID_SCHEMA",
+                format!("Indexed env binding '{part}' {fault}"),
+            )
+        };
+        let name_fault = |name: &str, template: bool| -> Option<&'static str> {
+            if name.is_empty() {
+                return Some("must be a non-empty string");
+            }
+            if name.contains('=') || name.contains('\0') {
+                return Some("must not contain '=' or NUL");
+            }
+            let parts: Vec<_> = name.split(ENV_INDEX_PLACEHOLDER).collect();
+            if parts.iter().any(|part| part.contains(['{', '}'])) {
+                return Some("must not contain braces other than the {index} placeholder");
+            }
+            match (template, parts.len() - 1) {
+                (true, 0) => Some("must contain the {index} placeholder"),
+                (false, n) if n > 0 => Some("must not contain the {index} placeholder"),
+                _ => None,
+            }
+        };
+        if let Some(reason) = name_fault(&self.count, false) {
+            return Err(fault("count", reason));
+        }
+        if self.value.is_some() != self.fields.is_empty() {
+            return Err(CliError::new(
+                "INVALID_SCHEMA",
+                "Indexed env binding needs exactly one of 'value' and 'fields'",
+            ));
+        }
+        if let Some(value) = &self.value
+            && let Some(reason) = name_fault(value, true)
+        {
+            return Err(fault("value", reason));
+        }
+        for (i, (field, template)) in self.fields.iter().enumerate() {
+            if field.is_empty() {
+                return Err(fault("fields", "must not use an empty field name"));
+            }
+            if let Some(reason) = name_fault(template, true) {
+                return Err(fault(&format!("fields.{field}"), reason));
+            }
+            if self.fields[..i]
+                .iter()
+                .any(|(other, earlier)| other == field || earlier == template)
+            {
+                return Err(fault(
+                    &format!("fields.{field}"),
+                    "reuses a field name or template",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Turn a name into an environment-variable identifier.
+///
+/// CamelCase boundaries become `_`, the text is uppercased, each run of other
+/// characters becomes one `_`, and leading and trailing separators are dropped.
+///
+/// ```
+/// use fujo_core::schema::env_identifier;
+/// assert_eq!(env_identifier("api-token"), "API_TOKEN");
+/// assert_eq!(env_identifier("apiToken"), "API_TOKEN");
+/// assert_eq!(env_identifier("HTTPServer"), "HTTP_SERVER");
+/// assert_eq!(env_identifier("my cool.cli"), "MY_COOL_CLI");
+/// ```
+pub fn env_identifier(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let mut spaced = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if c.is_ascii_uppercase() && i > 0 {
+            let previous = chars[i - 1];
+            let next_lower = chars.get(i + 1).is_some_and(char::is_ascii_lowercase);
+            if previous.is_ascii_lowercase()
+                || previous.is_ascii_digit()
+                || (previous.is_ascii_uppercase() && next_lower)
+            {
+                spaced.push('_');
+            }
+        }
+        spaced.push(c);
+    }
+    let mut identifier = String::new();
+    for c in spaced.to_uppercase().chars() {
+        if c.is_ascii_uppercase() || c.is_ascii_digit() {
+            identifier.push(c);
+        } else if !identifier.is_empty() && !identifier.ends_with('_') {
+            identifier.push('_');
+        }
+    }
+    identifier.trim_end_matches('_').to_owned()
+}
+
+/// Derive a CLI environment namespace from a CLI name: `foo-bar` → `FOO_BAR_`.
+pub fn derive_env_prefix(name: &str) -> Result<String> {
+    let core = env_identifier(name);
+    if core.is_empty() {
+        return Err(CliError::new(
+            "INVALID_SCHEMA",
+            format!("Cannot derive an env prefix from the CLI name '{name}'"),
+        )
+        .suggest("Pass the prefix explicitly, such as .env_prefix(\"ACME_\")"));
+    }
+    Ok(format!("{core}_"))
+}
+
+/// Validate an explicit CLI environment namespace, which is used verbatim.
+pub fn validate_env_prefix(prefix: &str) -> Result<()> {
+    if prefix.is_empty() || prefix.contains(['=', '{', '}', '\0']) {
+        return Err(CliError::new(
+            "INVALID_SCHEMA",
+            "Env prefix must be non-empty without '=', braces, or NUL",
+        )
+        .suggest("Use a prefix such as 'ACME_', or derive one from the CLI name"));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Alias {
     pub name: String,
@@ -250,6 +463,23 @@ pub(crate) type NativeDecoder = Arc<dyn Fn(&Value) -> Result<NativeValue> + Send
 pub(crate) type NativeValidator = Arc<dyn Fn(&NativeValue) -> Result<()> + Send + Sync>;
 pub(crate) type Encoder = Arc<dyn Fn(&NativeValue) -> Option<Value> + Send + Sync>;
 pub(crate) type Validator = Arc<dyn Fn(&Value) -> Result<()> + Send + Sync>;
+
+/// What a dynamic completion callback receives.
+#[derive(Debug, Clone)]
+pub struct CompletionRequest<'a> {
+    /// The text typed so far for the value being completed.
+    pub prefix: &'a str,
+    /// The matched command path, without the program name.
+    pub command_path: &'a [String],
+    /// Canonical name of the input being completed.
+    pub input: &'a str,
+    /// The words before the one being completed.
+    pub argv: &'a [String],
+    /// The environment of the completing shell.
+    pub env: &'a std::collections::BTreeMap<String, String>,
+}
+/// Produces completion candidates when a shell asks for them.
+pub type Completer = Arc<dyn Fn(&CompletionRequest<'_>) -> Result<Vec<String>> + Send + Sync>;
 
 /// ```compile_fail
 /// use fujo_core::schema::{flag, Kind};
@@ -279,6 +509,8 @@ pub struct InputSchema {
     pub(crate) validation_encoder: Option<Encoder>,
     #[serde(skip)]
     pub(crate) validators: Vec<Validator>,
+    #[serde(skip)]
+    pub(crate) completer: Option<Completer>,
     #[cfg(feature = "regex")]
     #[serde(skip)]
     pub(crate) compiled_pattern: Option<Regex>,
@@ -289,6 +521,44 @@ pub struct InputSchema {
 pub struct InputRef {
     pub name: String,
     pub surface: Surface,
+}
+
+impl InputRef {
+    pub fn flag(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            surface: Surface::Flag,
+        }
+    }
+    pub fn arg(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            surface: Surface::Arg,
+        }
+    }
+    /// The input as diagnostics name it: `--name` or `<name>`.
+    pub fn label(&self) -> String {
+        match self.surface {
+            Surface::Flag => format!("--{}", self.name),
+            Surface::Arg => format!("<{}>", self.name),
+        }
+    }
+}
+impl<T, P, S> From<&Input<T, P, S>> for InputRef {
+    fn from(input: &Input<T, P, S>) -> Self {
+        Self {
+            name: input.name().to_owned(),
+            surface: input.schema().surface,
+        }
+    }
+}
+impl From<&InputSchema> for InputRef {
+    fn from(input: &InputSchema) -> Self {
+        Self {
+            name: input.name.clone(),
+            surface: input.surface,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -315,9 +585,18 @@ pub struct InputDeclaration {
     pub sensitive: bool,
     pub deprecated: Option<String>,
     pub negated_name: Option<String>,
+    /// Whether the negated spelling was written out rather than synthesized.
+    #[serde(skip)]
+    pub(crate) negation_explicit: bool,
     pub duplicate: DuplicatePolicy,
     pub duplicate_keys: DuplicatePolicy,
     pub env_vars: Vec<String>,
+    /// Also read the variable derived from the input's own name.
+    pub env_from_name: bool,
+    /// Read variable names as written, ignoring the CLI environment namespace.
+    pub env_absolute: bool,
+    pub env_empty: Option<EnvEmpty>,
+    pub env_indexed: Option<IndexedEnv>,
     pub config_path: Option<String>,
     pub stdin: Option<StdinBinding>,
     pub prompt: Option<Prompt>,
@@ -329,6 +608,18 @@ pub struct InputDeclaration {
     pub stdin_split: Split,
     pub unique: bool,
     pub variadic: bool,
+    /// A boolean flag also accepts `--flag true` and `--flag false`.
+    pub separate_value: bool,
+    /// A value flag takes the next token even when it starts with a dash.
+    pub allow_hyphen_values: bool,
+    /// Help section this input is listed under.
+    pub group: Option<String>,
+    /// Hidden from default help and shown by `--help=all`.
+    pub advanced: bool,
+    /// Static completion suggestions, which do not restrict accepted values.
+    pub suggestions: Vec<String>,
+    /// Whether a callback supplies completion candidates at completion time.
+    pub dynamic_completion: bool,
     pub propagate: bool,
     pub min: Option<f64>,
     pub max: Option<f64>,
@@ -430,9 +721,14 @@ impl InputSchema {
                 sensitive: false,
                 deprecated: None,
                 negated_name: None,
+                negation_explicit: false,
                 duplicate: DuplicatePolicy::Last,
                 duplicate_keys: DuplicatePolicy::Last,
                 env_vars: vec![],
+                env_from_name: false,
+                env_absolute: false,
+                env_empty: None,
+                env_indexed: None,
                 config_path: None,
                 stdin: None,
                 prompt: None,
@@ -443,6 +739,12 @@ impl InputSchema {
                 stdin_split: Split::Lines,
                 unique: false,
                 variadic: false,
+                separate_value: false,
+                allow_hyphen_values: false,
+                group: None,
+                advanced: false,
+                suggestions: vec![],
+                dynamic_completion: false,
                 propagate: false,
                 min: None,
                 max: None,
@@ -467,12 +769,58 @@ impl InputSchema {
             encoder: None,
             validation_encoder: None,
             validators: vec![],
+            completer: None,
             #[cfg(feature = "regex")]
             compiled_pattern: None,
         }
     }
     pub fn expects_value(&self) -> bool {
         self.value_arity != ValueArity::None
+    }
+    /// Whether the input has a flag spelling or positional slot.
+    pub fn accepts_argv(&self) -> bool {
+        self.stdin.is_none_or(|stdin| stdin.argv)
+    }
+    /// Whether the input reads any environment variable.
+    pub fn reads_env(&self) -> bool {
+        !self.env_vars.is_empty() || self.env_from_name || self.env_indexed.is_some()
+    }
+    /// The concrete name a logical variable name is read under.
+    pub fn env_name(&self, logical: &str, prefix: Option<&str>) -> String {
+        match prefix {
+            Some(prefix) if !self.env_absolute => format!("{prefix}{logical}"),
+            _ => logical.to_owned(),
+        }
+    }
+    /// The concrete scalar variables this input reads, in lookup order.
+    pub fn env_names(&self, prefix: Option<&str>) -> Vec<String> {
+        let derived = self.env_from_name.then(|| env_identifier(&self.name));
+        self.env_vars
+            .iter()
+            .map(String::as_str)
+            .chain(derived.as_deref())
+            .map(|name| self.env_name(name, prefix))
+            .collect()
+    }
+    /// How help and diagnostics name this input's environment source.
+    pub fn env_label(&self, prefix: Option<&str>) -> Option<String> {
+        let mut names = self.env_names(prefix);
+        if let Some(indexed) = &self.env_indexed {
+            names.push(format!(
+                "{}, count: {}",
+                indexed
+                    .members()
+                    .map(|(_, template)| self.env_name(template, prefix))
+                    .collect::<Vec<_>>()
+                    .join(" + "),
+                self.env_name(&indexed.count, prefix)
+            ));
+        }
+        (!names.is_empty()).then(|| names.join(", "))
+    }
+    /// The dynamic completion callback, when one is declared.
+    pub fn completer(&self) -> Option<&Completer> {
+        self.completer.as_ref()
     }
     pub fn collection(&self) -> bool {
         self.variadic || matches!(self.kind, Kind::Array | Kind::KeyValue)
@@ -676,6 +1024,76 @@ impl InputSchema {
         }
         if let Some(prompt) = &self.prompt {
             prompt.validate_definition()?;
+        }
+        let invalid = |message: String| CliError::new("INVALID_SCHEMA", message);
+        if self
+            .stdin
+            .is_some_and(|stdin| !stdin.argv && stdin.when == StdinWhen::Dash)
+        {
+            return Err(invalid(format!(
+                "Stdin-only input '{}' cannot read on '-' alone",
+                self.name
+            )));
+        }
+        if self.separate_value && (self.kind != Kind::Boolean || self.surface != Surface::Flag) {
+            return Err(invalid(format!(
+                "Separate values require a boolean flag, received '{}'",
+                self.name
+            )));
+        }
+        if self.allow_hyphen_values
+            && (self.surface != Surface::Flag || self.value_arity != ValueArity::Required)
+        {
+            return Err(invalid(format!(
+                "Hyphen values require a flag that takes a value, received '{}'",
+                self.name
+            )));
+        }
+        if self.surface == Surface::Flag && self.variadic && self.kind != Kind::Array {
+            return Err(invalid(format!(
+                "A variadic flag must be an array, received '{}'",
+                self.name
+            )));
+        }
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.trim().is_empty())
+        {
+            return Err(invalid(format!(
+                "Help group of '{}' must not be empty",
+                self.name
+            )));
+        }
+        if self.env_from_name && env_identifier(&self.name).is_empty() {
+            return Err(invalid(format!(
+                "Cannot derive an env variable name from the input name '{}'",
+                self.name
+            ))
+            .suggest("Name the variable explicitly, such as .env(\"TOKEN\")"));
+        }
+        if let Some(indexed) = &self.env_indexed {
+            indexed.validate()?;
+            if !self.env_vars.is_empty() || self.env_from_name {
+                return Err(invalid(format!(
+                    "Input '{}' cannot combine a named env variable with an indexed env family",
+                    self.name
+                )));
+            }
+            let list = self.kind == Kind::Array || (self.variadic && self.kind != Kind::KeyValue);
+            if !(self.kind == Kind::Custom || (list && indexed.value.is_some())) {
+                return Err(invalid(format!(
+                    "Indexed env family of '{}' requires an array, a variadic argument, or a custom input",
+                    self.name
+                ))
+                .suggest("Use a value family for lists and a record family for custom inputs"));
+            }
+        }
+        if (self.env_absolute || self.env_empty.is_some()) && !self.reads_env() {
+            return Err(invalid(format!(
+                "Env options of '{}' require an env source",
+                self.name
+            )));
         }
         if self
             .json_schema

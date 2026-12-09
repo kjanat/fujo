@@ -242,9 +242,16 @@ pub struct Scope<'a> {
     pub out: &'a Output,
     pub meta: &'a Meta,
     pub sources: &'a InputSources,
+    /// Flag spellings as typed and metadata from argv transforms.
+    pub parse: &'a crate::parse::ParseContext,
     context: &'a Context,
 }
 impl Scope<'_> {
+    /// Ask a question now and decode its answer. The answer does not change
+    /// resolved inputs or their sources.
+    pub fn ask<T: serde::de::DeserializeOwned>(&self, prompt: &crate::prompt::Prompt) -> Result<T> {
+        self.context.prompts.ask(prompt)
+    }
     pub fn shared<G, S: Clone + Send + 'static, N>(
         &self,
         pipeline: &Pipeline<G, S, N>,
@@ -257,6 +264,7 @@ fn scope(ctx: &Context) -> Scope<'_> {
         out: &ctx.out,
         meta: &ctx.meta,
         sources: &ctx.inputs.sources,
+        parse: &ctx.parse,
         context: ctx,
     }
 }
@@ -804,6 +812,41 @@ impl<I> Chain<Command, I, (), AnyTail> {
     }
 }
 impl<I: InputSet, S: 'static, M> Chain<Command, I, S, M> {
+    /// Relate this command's inputs. See [`Command::constrain`].
+    pub fn constrain(mut self, constraint: crate::command::Constraint) -> Self {
+        self.carrier = self.carrier.constrain(constraint);
+        self
+    }
+    /// Check the declared inputs as a whole before any stage or action runs.
+    /// Returned issues fail the command with `COMMAND_VALIDATION_FAILED`
+    /// (exit code 1). Values reach the handler unchanged.
+    ///
+    /// ```
+    /// use fujo::command::Issue;
+    /// use fujo::{Cli, Command, flag};
+    /// let from = flag::parse::<u32>("from").default(1);
+    /// let to = flag::parse::<u32>("to").default(10);
+    /// let range = Command::new("range")
+    ///     .inputs((from.clone(), to))
+    ///     .check(move |(start, end)| {
+    ///         if start > end { vec![Issue::at(&from, "must not exceed --to")] } else { vec![] }
+    ///     })
+    ///     .action(|_, _, ()| Ok(()));
+    /// let result = Cli::new("range").default(range).execute(["--from", "20"], Default::default());
+    /// let error = result.error.unwrap();
+    /// assert_eq!(error.code, "COMMAND_VALIDATION_FAILED");
+    /// assert_eq!(error.message, "--from: must not exceed --to");
+    /// ```
+    pub fn check<F>(mut self, check: F) -> Self
+    where
+        F: for<'a> Fn(I::Values<'a>) -> Vec<crate::command::Issue> + Send + Sync + 'static,
+    {
+        let inputs = self.inputs.clone();
+        self.carrier
+            .checks
+            .push(Arc::new(move |resolved| Ok(check(inputs.read(resolved)?))));
+        self
+    }
     pub fn action<F>(mut self, action: F) -> Command
     where
         F: for<'a> Fn(Scope<'a>, I::Values<'a>, &'a S) -> Result<()> + Send + Sync + 'static,

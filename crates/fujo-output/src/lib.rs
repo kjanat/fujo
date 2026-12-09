@@ -21,12 +21,21 @@ pub enum Verbosity {
     Normal,
     Verbose,
 }
+/// A terminal's dimensions in character cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct TerminalSize {
+    pub columns: u16,
+    pub rows: u16,
+}
 #[derive(Debug, Clone, Default)]
 pub struct OutputOptions {
     pub json: bool,
     pub tty: bool,
     pub verbosity: Verbosity,
     pub color: bool,
+    /// The terminal's dimensions, when they are known. A runtime supplies
+    /// them for `run`. Set them here for `execute` and tests.
+    pub terminal_size: Option<TerminalSize>,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Capture {
@@ -108,6 +117,11 @@ impl Output {
     }
     pub fn options(&self) -> &OutputOptions {
         &self.options
+    }
+    /// The terminal's dimensions for custom layouts. `None` when unknown,
+    /// as in a pipe or a test without explicit dimensions.
+    pub fn terminal_size(&self) -> Option<TerminalSize> {
+        self.options.terminal_size
     }
     pub fn with_options(&self, options: OutputOptions) -> Self {
         Self {

@@ -118,11 +118,6 @@ fn matches_typescript_lifecycle_contract() {
             "starts": result.activities.iter().filter(|e| matches!(e, ActivityEvent::Start{..})).count(),
             "finishes": result.activities.iter().filter(|e| matches!(e, ActivityEvent::Finish{..})).count(),
         });
-        let mut expected = expected.clone();
-        if name == "activity-failure" {
-            assert_eq!(expected["finishes"], 0);
-            expected["finishes"] = json!(1);
-        }
-        assert_eq!(actual, expected, "lifecycle case {name}");
+        assert_eq!(&actual, expected, "lifecycle case {name}");
     }
 }

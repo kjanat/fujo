@@ -1,5 +1,6 @@
 use crate::CliError;
 use crate::Result;
+use crate::schema::InputRef;
 use crate::schema::InputSchema;
 use crate::schema::StdinConsume;
 use crate::schema::Surface;
@@ -33,7 +34,21 @@ impl Builtins {
         }
     }
 
-    pub fn global_flags(&self, version: bool, completions: bool, config: bool) -> Vec<GlobalFlag> {
+    pub fn global_flags(
+        &self,
+        version: bool,
+        completions: bool,
+        config: bool,
+    ) -> Vec<GlobalFlag<'static>> {
+        self.globals(version.then_some("-V"), completions, config, false)
+    }
+    fn globals<'a>(
+        &self,
+        version: Option<&'a str>,
+        completions: bool,
+        config: bool,
+        no_config: bool,
+    ) -> Vec<GlobalFlag<'a>> {
         [
             self.help.then_some(GlobalFlag {
                 long: "--help",
@@ -41,9 +56,9 @@ impl Builtins {
                 value: None,
                 description: "Show help",
             }),
-            version.then_some(GlobalFlag {
+            version.map(|short| GlobalFlag {
                 long: "--version",
-                short: Some("-V"),
+                short: Some(short),
                 value: None,
                 description: "Show version",
             }),
@@ -77,6 +92,12 @@ impl Builtins {
                 value: Some(GlobalValue::Path),
                 description: "Read configuration from this file",
             }),
+            (config && no_config).then_some(GlobalFlag {
+                long: "--no-config",
+                short: None,
+                value: None,
+                description: "Skip configuration file discovery",
+            }),
         ]
         .into_iter()
         .flatten()
@@ -98,9 +119,9 @@ impl GlobalValue {
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GlobalFlag {
+pub struct GlobalFlag<'a> {
     pub long: &'static str,
-    pub short: Option<&'static str>,
+    pub short: Option<&'a str>,
     pub value: Option<GlobalValue>,
     pub description: &'static str,
 }
@@ -117,9 +138,64 @@ pub struct ProgramSchema {
     pub completions: bool,
     pub config: bool,
     pub flags: Vec<InputSchema>,
+    /// Short version flag with its dash. `-V` when unset.
+    pub version_alias: Option<String>,
+    /// Whether `--no-config` skips configuration file discovery.
+    pub no_config_flag: bool,
+    /// Namespace prepended to relative environment variable names.
+    pub env_prefix: Option<String>,
+    /// Help groups listed first, in this order.
+    pub group_order: Vec<String>,
 }
 
 impl ProgramSchema {
+    /// The short spelling of the version flag, with its dash.
+    pub fn version_short(&self) -> &str {
+        self.version_alias.as_deref().unwrap_or("-V")
+    }
+    /// Flags owned by the CLI itself, as help and completions list them.
+    pub fn global_flags(&self) -> Vec<GlobalFlag<'_>> {
+        self.builtins.globals(
+            self.version.is_some().then(|| self.version_short()),
+            self.completions,
+            self.config,
+            self.no_config_flag,
+        )
+    }
+    /// Use a different short version flag, such as `v` for `-v`.
+    pub fn version_alias(mut self, alias: impl AsRef<str>) -> Self {
+        self.version_alias = Some(format!("-{}", alias.as_ref().trim_start_matches('-')));
+        self
+    }
+    /// Prefix relative environment variable names with a verbatim namespace.
+    pub fn env_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.env_prefix = Some(prefix.into());
+        self
+    }
+    /// List these help groups first, in this order.
+    pub fn group_order(mut self, order: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.group_order = order.into_iter().map(Into::into).collect();
+        self
+    }
+    /// Let `--no-config` skip configuration file discovery.
+    pub fn no_config_flag(mut self, enabled: bool) -> Self {
+        self.no_config_flag = enabled;
+        self
+    }
+    /// Whether any reachable input declares a dynamic completion callback.
+    pub fn has_dynamic_completion(&self) -> bool {
+        fn any(command: &CommandSchema) -> bool {
+            command
+                .flags
+                .iter()
+                .chain(&command.args)
+                .any(|input| input.dynamic_completion)
+                || command.commands.iter().any(any)
+        }
+        self.flags.iter().any(|flag| flag.dynamic_completion)
+            || self.commands.iter().any(any)
+            || self.default.as_ref().is_some_and(any)
+    }
     /// Construct a schema without runtime-provided flags.
     ///
     /// ```
@@ -143,6 +219,10 @@ impl ProgramSchema {
             completions: false,
             config: false,
             flags: vec![],
+            version_alias: None,
+            no_config_flag: false,
+            env_prefix: None,
+            group_order: vec![],
         }
     }
     pub fn describe(mut self, description: impl Into<String>) -> Self {
@@ -182,6 +262,17 @@ impl ProgramSchema {
         self
     }
     pub fn validate(&self) -> Result<()> {
+        if let Some(prefix) = &self.env_prefix {
+            crate::schema::validate_env_prefix(prefix)?;
+        }
+        if let Some(alias) = &self.version_alias
+            && (alias.chars().count() != 2 || !alias.starts_with('-') || alias == "--")
+        {
+            return Err(CliError::new(
+                "INVALID_SCHEMA",
+                "A version alias must be a single character",
+            ));
+        }
         let root = CommandSchema::new(&self.name);
         let root = with_flags(root, &self.flags);
         root.validate()?;
@@ -205,33 +296,208 @@ pub struct Example {
     pub command: String,
     pub description: String,
 }
+/// How the inputs of a [`Constraint`] relate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConstraintKind {
+    Conflicts,
+    Requires,
+    ExactlyOne,
+    AtMostOne,
+    AllOrNone,
+}
+/// A rule about which inputs of a command may be supplied together.
+///
+/// An input counts as supplied when a source other than its default provided
+/// it. A boolean flag must also be `true`. Constraints are checked after
+/// resolution and before any stage or action runs.
+///
+/// ```
+/// use fujo_core::{command::{CommandSchema, Constraint}, flag};
+/// let file = flag::string("file");
+/// let url = flag::string("url");
+/// let command = CommandSchema::new("fetch")
+///     .flag(file.clone().into_schema())
+///     .flag(url.clone().into_schema())
+///     .constraint(Constraint::exactly_one((&file, &url)));
+/// assert!(command.validate().is_ok());
+/// assert_eq!(command.constraints[0].describe(), "Supply exactly one of --file, --url");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Constraint {
+    pub kind: ConstraintKind,
+    pub inputs: Vec<InputRef>,
+}
+/// Inputs named by a constraint: a tuple of input handles or a list of references.
+pub trait InputRefs {
+    fn refs(self) -> Vec<InputRef>;
+}
+impl InputRefs for Vec<InputRef> {
+    fn refs(self) -> Vec<InputRef> {
+        self
+    }
+}
+impl<const N: usize> InputRefs for [InputRef; N] {
+    fn refs(self) -> Vec<InputRef> {
+        self.into()
+    }
+}
+macro_rules! input_refs {
+    ($($name:ident),+) => {
+        impl<$($name: Into<InputRef>),+> InputRefs for ($($name,)+) {
+            #[allow(non_snake_case)]
+            fn refs(self) -> Vec<InputRef> {
+                let ($($name,)+) = self;
+                vec![$($name.into()),+]
+            }
+        }
+    };
+}
+input_refs!(A, B);
+input_refs!(A, B, C);
+input_refs!(A, B, C, D);
+input_refs!(A, B, C, D, E);
+input_refs!(A, B, C, D, E, F);
+input_refs!(A, B, C, D, E, F, G);
+input_refs!(A, B, C, D, E, F, G, H);
+impl Constraint {
+    /// Supplying both inputs is an error.
+    pub fn conflicts(left: impl Into<InputRef>, right: impl Into<InputRef>) -> Self {
+        Self {
+            kind: ConstraintKind::Conflicts,
+            inputs: vec![left.into(), right.into()],
+        }
+    }
+    /// Supplying `input` without `dependency` is an error.
+    pub fn requires(input: impl Into<InputRef>, dependency: impl Into<InputRef>) -> Self {
+        Self {
+            kind: ConstraintKind::Requires,
+            inputs: vec![input.into(), dependency.into()],
+        }
+    }
+    pub fn exactly_one(inputs: impl InputRefs) -> Self {
+        Self {
+            kind: ConstraintKind::ExactlyOne,
+            inputs: inputs.refs(),
+        }
+    }
+    pub fn at_most_one(inputs: impl InputRefs) -> Self {
+        Self {
+            kind: ConstraintKind::AtMostOne,
+            inputs: inputs.refs(),
+        }
+    }
+    pub fn all_or_none(inputs: impl InputRefs) -> Self {
+        Self {
+            kind: ConstraintKind::AllOrNone,
+            inputs: inputs.refs(),
+        }
+    }
+    /// Whether supplying one input rules out the others.
+    pub fn excludes_other_inputs(&self) -> bool {
+        matches!(
+            self.kind,
+            ConstraintKind::Conflicts | ConstraintKind::AtMostOne | ConstraintKind::ExactlyOne
+        )
+    }
+    pub fn describe(&self) -> String {
+        let labels: Vec<_> = self.inputs.iter().map(InputRef::label).collect();
+        let pair = |verb: &str| {
+            format!(
+                "{} {verb} {}",
+                labels.first().map_or("", String::as_str),
+                labels.get(1).map_or("", String::as_str)
+            )
+        };
+        match self.kind {
+            ConstraintKind::Conflicts => pair("conflicts with"),
+            ConstraintKind::Requires => pair("requires"),
+            ConstraintKind::ExactlyOne => format!("Supply exactly one of {}", labels.join(", ")),
+            ConstraintKind::AtMostOne => format!("Supply at most one of {}", labels.join(", ")),
+            ConstraintKind::AllOrNone => format!("Supply all or none of {}", labels.join(", ")),
+        }
+    }
+    /// The error for the inputs that were supplied, if they break the rule.
+    pub fn check(&self, supplied: impl Fn(&InputRef) -> bool) -> Result<()> {
+        let active: Vec<_> = self.inputs.iter().filter(|input| supplied(input)).collect();
+        let code = match self.kind {
+            ConstraintKind::Conflicts if active.len() == 2 => "CONFLICTING_FLAGS",
+            ConstraintKind::Requires
+                if active.len() == 1 && self.inputs.first() == active.first().copied() =>
+            {
+                "MISSING_DEPENDENT_FLAG"
+            }
+            ConstraintKind::ExactlyOne if active.len() != 1 => "EXACTLY_ONE_REQUIRED",
+            ConstraintKind::AtMostOne if active.len() > 1 => "CONFLICTING_FLAGS",
+            ConstraintKind::AllOrNone
+                if !active.is_empty() && active.len() != self.inputs.len() =>
+            {
+                "INCOMPLETE_INPUT_GROUP"
+            }
+            _ => return Ok(()),
+        };
+        Err(CliError::new(code, self.describe())
+            .details(serde_json::json!({ "constraint": self, "supplied": active })))
+    }
+}
+/// A named help view: `--help=<name>` shows the inputs of one help group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HelpTopic {
+    pub name: String,
+    pub group: String,
+}
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandSchema {
     pub name: String,
     pub description: String,
+    /// Long help shown on the command's own help page only.
+    pub details: Option<String>,
     pub aliases: Vec<String>,
     pub hidden: bool,
     pub flags: Vec<InputSchema>,
     pub args: Vec<InputSchema>,
     pub commands: Vec<CommandSchema>,
     pub examples: Vec<Example>,
+    pub constraints: Vec<Constraint>,
+    pub help_topics: Vec<HelpTopic>,
 }
 impl CommandSchema {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             description: String::new(),
+            details: None,
             aliases: vec![],
             hidden: false,
             flags: vec![],
             args: vec![],
             commands: vec![],
             examples: vec![],
+            constraints: vec![],
+            help_topics: vec![],
         }
     }
     pub fn describe(mut self, description: impl Into<String>) -> Self {
         self.description = description.into();
+        self
+    }
+    /// Long help for the command's own help page. Paragraphs are separated by
+    /// blank lines and wrapped to the help width.
+    pub fn details(mut self, details: impl Into<String>) -> Self {
+        self.details = Some(details.into());
+        self
+    }
+    pub fn constraint(mut self, constraint: Constraint) -> Self {
+        self.constraints.push(constraint);
+        self
+    }
+    /// Show the inputs of `group` for `--help=<name>`, advanced flags included.
+    pub fn help_topic(mut self, name: impl Into<String>, group: impl Into<String>) -> Self {
+        self.help_topics.push(HelpTopic {
+            name: name.into(),
+            group: group.into(),
+        });
         self
     }
     pub fn alias(mut self, alias: impl Into<String>) -> Self {
@@ -304,6 +570,69 @@ impl CommandSchema {
                 }
             }
         }
+        for constraint in &self.constraints {
+            let pair = matches!(
+                constraint.kind,
+                ConstraintKind::Conflicts | ConstraintKind::Requires
+            );
+            let known = constraint.inputs.iter().all(|target| {
+                self.flags
+                    .iter()
+                    .chain(&self.args)
+                    .any(|input| input.name == target.name && input.surface == target.surface)
+            });
+            let distinct = constraint
+                .inputs
+                .iter()
+                .enumerate()
+                .all(|(i, input)| !constraint.inputs[..i].contains(input));
+            if constraint.inputs.len() < 2
+                || (pair && constraint.inputs.len() != 2)
+                || !known
+                || !distinct
+            {
+                return Err(CliError::new(
+                    "INVALID_SCHEMA",
+                    format!(
+                        "Constraint '{}' of command '{}' must name distinct inputs of the command",
+                        constraint.describe(),
+                        self.name
+                    ),
+                ));
+            }
+        }
+        let mut topics = HashSet::new();
+        for topic in &self.help_topics {
+            let name = &topic.name;
+            let valid = name
+                .chars()
+                .next()
+                .is_some_and(|first| first.is_ascii_lowercase())
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+            if !valid || name == "all" || !topics.insert(name) {
+                return Err(CliError::new(
+                    "INVALID_SCHEMA",
+                    format!("Invalid or duplicate help topic '{name}'"),
+                )
+                .suggest("Use lowercase letters, digits, and hyphens, starting with a letter"));
+            }
+            if !self
+                .flags
+                .iter()
+                .chain(&self.args)
+                .any(|input| input.group.as_deref() == Some(topic.group.as_str()))
+            {
+                return Err(CliError::new(
+                    "INVALID_SCHEMA",
+                    format!(
+                        "Help topic '{name}' names the unknown group '{}'",
+                        topic.group
+                    ),
+                ));
+            }
+        }
         let mut names = HashSet::new();
         for flag in &self.flags {
             flag.validate_definition()?;
@@ -312,6 +641,9 @@ impl CommandSchema {
                     "INVALID_SCHEMA",
                     "A positional input was registered as a flag",
                 ));
+            }
+            if !flag.accepts_argv() {
+                continue;
             }
             for spelling in flag.spellings() {
                 if !names.insert(spelling) {
@@ -332,7 +664,11 @@ impl CommandSchema {
                     "Invalid or duplicated argument",
                 ));
             }
-            if arg.variadic && i + 1 != self.args.len() {
+            if !arg.accepts_argv() {
+                // A stdin-only argument takes no positional slot.
+                continue;
+            }
+            if arg.variadic && self.args[i + 1..].iter().any(InputSchema::accepts_argv) {
                 return Err(CliError::new(
                     "INVALID_SCHEMA",
                     "A variadic argument must be last",

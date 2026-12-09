@@ -72,6 +72,10 @@ mod execution;
 #[cfg(feature = "completion")]
 pub use fujo_complete as completion;
 pub mod config;
+#[cfg(feature = "completion")]
+mod dynamic;
+#[cfg(feature = "completion")]
+pub use dynamic::Reply as CompletionReply;
 pub use fujo_core::delimiter;
 pub use fujo_core::error;
 pub mod help;

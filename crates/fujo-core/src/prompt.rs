@@ -23,10 +23,25 @@ impl Choice {
 #[serde(rename_all = "lowercase")]
 pub enum PromptKind {
     Input,
+    /// Hidden text. Whitespace is preserved and no default applies.
+    Password,
     Confirm,
     Select,
     Multiselect,
 }
+/// What an empty text answer means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EmptyAnswer {
+    /// No answer: an input falls through to its default, a question yields `""`.
+    Skip,
+    /// The empty string is the answer.
+    Accept,
+    /// Ask again.
+    Retry,
+}
+/// The number of submitted answers a prompt accepts before giving up.
+pub const MAX_PROMPT_ATTEMPTS: usize = 10;
 #[derive(Clone, Serialize)]
 pub struct Prompt {
     pub kind: PromptKind,
@@ -34,6 +49,15 @@ pub struct Prompt {
     pub choices: Vec<Choice>,
     pub secret: bool,
     pub default: Option<Value>,
+    /// Whether surrounding whitespace is removed from a text answer.
+    pub trim: bool,
+    /// Policy for an empty text answer. `Skip` for inputs and `Retry` for
+    /// passwords when unset.
+    pub empty: Option<EmptyAnswer>,
+    /// Fewest choices a multiselect accepts.
+    pub min: Option<usize>,
+    /// Most choices a multiselect accepts.
+    pub max: Option<usize>,
     #[serde(skip)]
     validator: Option<PromptValidator>,
 }
@@ -47,6 +71,15 @@ impl std::fmt::Debug for Prompt {
             .finish_non_exhaustive()
     }
 }
+/// How a submitted answer was read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Prepared {
+    Value(Value),
+    /// The answer counts as no answer.
+    Skip,
+    /// The answer was rejected with this message.
+    Retry(String),
+}
 impl Prompt {
     pub fn input(message: impl Into<String>) -> Self {
         Self {
@@ -55,7 +88,30 @@ impl Prompt {
             choices: vec![],
             secret: false,
             default: None,
+            trim: true,
+            empty: None,
+            min: None,
+            max: None,
             validator: None,
+        }
+    }
+    /// A hidden text prompt. The answer keeps its whitespace, has no default,
+    /// and marks the input it is attached to as sensitive. An empty answer
+    /// asks again unless [`Prompt::empty`] says otherwise.
+    ///
+    /// ```
+    /// use fujo_core::prompt::{Answer, Prompt, PromptSession, TestPrompter};
+    /// use std::sync::Arc;
+    /// let session = PromptSession::new(Some(Arc::new(TestPrompter::new([" s3cret ".into()]))));
+    /// let token: String = session.ask(&Prompt::password("Token")).unwrap();
+    /// assert_eq!(token, " s3cret ");
+    /// ```
+    pub fn password(message: impl Into<String>) -> Self {
+        Self {
+            kind: PromptKind::Password,
+            secret: true,
+            trim: false,
+            ..Self::input(message)
         }
     }
     pub fn confirm(message: impl Into<String>) -> Self {
@@ -89,6 +145,26 @@ impl Prompt {
         self.default = Some(value.into());
         self
     }
+    /// Keep or remove surrounding whitespace of a text answer.
+    pub fn trim(mut self, trim: bool) -> Self {
+        self.trim = trim;
+        self
+    }
+    /// Choose what an empty text answer means.
+    pub fn empty(mut self, policy: EmptyAnswer) -> Self {
+        self.empty = Some(policy);
+        self
+    }
+    /// Require at least this many choices from a multiselect.
+    pub fn min(mut self, min: usize) -> Self {
+        self.min = Some(min);
+        self
+    }
+    /// Accept at most this many choices from a multiselect.
+    pub fn max(mut self, max: usize) -> Self {
+        self.max = Some(max);
+        self
+    }
     pub fn validate(
         mut self,
         validate: impl Fn(&str) -> Result<()> + Send + Sync + 'static,
@@ -96,65 +172,275 @@ impl Prompt {
         self.validator = Some(Arc::new(validate));
         self
     }
+    fn text(&self) -> bool {
+        matches!(self.kind, PromptKind::Input | PromptKind::Password)
+    }
     pub fn validate_definition(&self) -> Result<()> {
         let valid = self.default.as_ref().is_none_or(|value| match self.kind {
             PromptKind::Input => value.is_string(),
             PromptKind::Confirm => value.is_boolean(),
             _ => false,
         });
-        if !valid || (self.validator.is_some() && self.kind != PromptKind::Input) {
+        if !valid
+            || (self.validator.is_some() && !self.text())
+            || (self.empty.is_some() && !self.text())
+            || ((self.min.is_some() || self.max.is_some()) && self.kind != PromptKind::Multiselect)
+            || self.min.zip(self.max).is_some_and(|(min, max)| min > max)
+            || (self.kind == PromptKind::Password && self.empty == Some(EmptyAnswer::Skip))
+        {
             return Err(CliError::new(
                 "INVALID_SCHEMA",
-                "Prompt default or validator is incompatible with its kind",
+                "Prompt default, validator, or policy is incompatible with its kind",
             ));
         }
         Ok(())
     }
+    /// Read one submitted answer under the prompt's trimming, empty-answer,
+    /// validation, and choice rules.
+    pub fn prepare(&self, answer: Value) -> Prepared {
+        match self.kind {
+            PromptKind::Input | PromptKind::Password => {
+                let Some(text) = answer.as_str() else {
+                    return Prepared::Retry("Please enter text.".into());
+                };
+                let text = if self.kind == PromptKind::Input && self.trim {
+                    text.trim()
+                } else {
+                    text
+                };
+                if text.is_empty() {
+                    if self.kind == PromptKind::Input
+                        && let Some(default) = &self.default
+                    {
+                        return Prepared::Value(default.clone());
+                    }
+                    let fallback = if self.kind == PromptKind::Password {
+                        EmptyAnswer::Retry
+                    } else {
+                        EmptyAnswer::Skip
+                    };
+                    match self.empty.unwrap_or(fallback) {
+                        EmptyAnswer::Retry => {
+                            return Prepared::Retry("Please enter a value.".into());
+                        }
+                        EmptyAnswer::Skip => return Prepared::Skip,
+                        EmptyAnswer::Accept => {}
+                    }
+                }
+                if let Some(validate) = &self.validator
+                    && let Err(error) = validate(text)
+                {
+                    return Prepared::Retry(error.message);
+                }
+                Prepared::Value(Value::String(text.to_owned()))
+            }
+            PromptKind::Confirm => match &answer {
+                Value::Bool(_) => Prepared::Value(answer),
+                Value::String(text) if text.trim().is_empty() => {
+                    Prepared::Value(self.default.clone().unwrap_or(Value::Bool(true)))
+                }
+                _ => Prepared::Retry("Please answer yes or no.".into()),
+            },
+            PromptKind::Select => {
+                if self.choices.is_empty() || self.choices.iter().any(|c| c.value == answer) {
+                    Prepared::Value(answer)
+                } else {
+                    Prepared::Retry("Please select an available choice.".into())
+                }
+            }
+            PromptKind::Multiselect => {
+                let values = match answer {
+                    Value::Array(values) => values,
+                    Value::String(text) if text.trim().is_empty() => vec![],
+                    other => vec![other],
+                };
+                if !self.choices.is_empty()
+                    && values
+                        .iter()
+                        .any(|v| !self.choices.iter().any(|choice| choice.value == *v))
+                {
+                    return Prepared::Retry("Please select available choices.".into());
+                }
+                let mut selected: Vec<Value> = vec![];
+                for value in values {
+                    if !selected.contains(&value) {
+                        selected.push(value);
+                    }
+                }
+                if let Some(min) = self.min.filter(|min| selected.len() < *min) {
+                    return Prepared::Retry(format!("Please select at least {min}."));
+                }
+                if let Some(max) = self.max.filter(|max| selected.len() > *max) {
+                    return Prepared::Retry(format!("Please select at most {max}."));
+                }
+                Prepared::Value(Value::Array(selected))
+            }
+        }
+    }
+    /// Read an answer, reporting a rejected one as a validation error.
     pub fn normalize_answer(&self, answer: Option<Value>) -> Result<Option<Value>> {
         self.validate_definition()?;
         let Some(answer) = answer else {
             return Ok(None);
         };
-        if answer.as_str().is_some_and(|s| s.trim().is_empty()) {
-            return match self.kind {
-                PromptKind::Input => Ok(self.default.clone()),
-                PromptKind::Confirm => Ok(Some(self.default.clone().unwrap_or(Value::Bool(true)))),
-                _ => Ok(Some(answer)),
-            };
+        match self.prepare(answer) {
+            Prepared::Value(value) => Ok(Some(value)),
+            Prepared::Skip => Ok(None),
+            Prepared::Retry(message) => Err(CliError::validation("CONSTRAINT_VIOLATED", message)),
         }
-        if let Some(validate) = &self.validator {
-            validate(
-                answer
-                    .as_str()
-                    .ok_or_else(|| CliError::validation("TYPE_MISMATCH", "Expected text input"))?,
-            )?;
-        }
-        if !self.choices.is_empty() {
-            let values = if self.kind == PromptKind::Multiselect {
-                answer
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_else(|| vec![answer.clone()])
-            } else {
-                vec![answer.clone()]
-            };
-            if values
-                .iter()
-                .any(|v| !self.choices.iter().any(|choice| choice.value == *v))
-            {
-                return Err(CliError::validation(
-                    "CONSTRAINT_VIOLATED",
-                    "Choose an available option",
-                ));
-            }
-        }
-        Ok(Some(answer))
     }
 }
 pub trait PromptEngine: Send + Sync {
     fn prompt(&self, prompt: &Prompt) -> Result<Option<Value>>;
     fn retry(&self, _error: &CliError) -> bool {
         false
+    }
+    /// Whether the engine can read an answer without echoing it.
+    fn supports_hidden(&self) -> bool {
+        true
+    }
+}
+/// The outcome of presenting one prompt until it is answered or given up.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Asked {
+    Value(Value),
+    /// The user gave no answer.
+    Unanswered,
+    /// Every submitted answer was rejected.
+    Invalid,
+}
+pub fn cancelled() -> CliError {
+    CliError::new("PROMPT_CANCELLED", "Prompt cancelled").exit_code(130)
+}
+pub fn invalid() -> CliError {
+    CliError::new("PROMPT_INVALID", "Too many invalid prompt answers").exit_code(2)
+}
+/// Present a prompt, asking again after a rejected answer for as long as the
+/// engine agrees, up to [`MAX_PROMPT_ATTEMPTS`] submitted answers.
+pub fn present(engine: &dyn PromptEngine, prompt: &Prompt) -> Result<Asked> {
+    prompt.validate_definition()?;
+    if prompt.kind == PromptKind::Password && !engine.supports_hidden() {
+        return Err(
+            CliError::new("PROMPT_UNSUPPORTED", "Hidden password input is unavailable")
+                .suggest("Use a prompt engine with hidden-input support"),
+        );
+    }
+    for _ in 0..MAX_PROMPT_ATTEMPTS {
+        let rejected = match engine.prompt(prompt) {
+            Ok(None) => return Ok(Asked::Unanswered),
+            Ok(Some(answer)) => match prompt.prepare(answer) {
+                Prepared::Value(value) => return Ok(Asked::Value(value)),
+                Prepared::Skip => return Ok(Asked::Unanswered),
+                Prepared::Retry(message) => CliError::validation("CONSTRAINT_VIOLATED", message),
+            },
+            Err(error)
+                if error.name == crate::error::ErrorKind::Validation && engine.retry(&error) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if !engine.retry(&rejected) {
+            return Ok(Asked::Invalid);
+        }
+    }
+    Ok(Asked::Invalid)
+}
+/// Questions asked outside input resolution, one at a time.
+///
+/// Actions, derives, and middleware reach a session through their context.
+/// Answers do not change resolved inputs or their sources. A session shares
+/// its engine, and so its scripted answers, with schema prompts.
+///
+/// ```
+/// use fujo_core::prompt::{Choice, Prompt, PromptSession, TestPrompter};
+/// use std::sync::Arc;
+/// let engine = Arc::new(TestPrompter::new(["eu".into(), true.into()]));
+/// let session = PromptSession::new(Some(engine));
+/// let region: String = session
+///     .ask(&Prompt::select("Region", [Choice::new("eu", "Europe"), Choice::new("us", "US")]))
+///     .unwrap();
+/// let proceed: bool = session.ask(&Prompt::confirm("Deploy?")).unwrap();
+/// assert_eq!((region.as_str(), proceed), ("eu", true));
+/// assert_eq!(PromptSession::new(None).ask::<String>(&Prompt::input("Name")).unwrap_err().code,
+///     "PROMPT_UNAVAILABLE");
+/// ```
+#[derive(Clone, Default)]
+pub struct PromptSession {
+    engine: Option<Arc<dyn PromptEngine>>,
+    active: Arc<std::sync::atomic::AtomicBool>,
+}
+impl std::fmt::Debug for PromptSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PromptSession")
+            .field("available", &self.engine.is_some())
+            .finish()
+    }
+}
+impl PromptSession {
+    pub fn new(engine: Option<Arc<dyn PromptEngine>>) -> Self {
+        Self {
+            engine,
+            active: Default::default(),
+        }
+    }
+    /// Whether a prompt engine is attached.
+    pub fn available(&self) -> bool {
+        self.engine.is_some()
+    }
+    /// Ask one question and return its answer as JSON.
+    ///
+    /// Fails with `PROMPT_UNAVAILABLE` without an engine, `PROMPT_BUSY` while
+    /// another question is active, `PROMPT_CANCELLED` (exit code 130) when the
+    /// user gives no answer, and `PROMPT_INVALID` (exit code 2) after
+    /// [`MAX_PROMPT_ATTEMPTS`] rejected answers.
+    pub fn ask_value(&self, prompt: &Prompt) -> Result<Value> {
+        use std::sync::atomic::Ordering;
+        let Some(engine) = &self.engine else {
+            return Err(
+                CliError::new("PROMPT_UNAVAILABLE", "Interactive input is unavailable").suggest(
+                    "Supply input through command arguments, environment, or config, or run in an interactive terminal",
+                ),
+            );
+        };
+        if self.active.swap(true, Ordering::SeqCst) {
+            return Err(CliError::new(
+                "PROMPT_BUSY",
+                "A prompt is already active in this session",
+            ));
+        }
+        struct Release<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _release = Release(&self.active);
+        // A question has no input default to fall through to, so an empty
+        // answer that would be skipped is the empty string itself.
+        let mut question = prompt.clone();
+        if question.kind == PromptKind::Input && question.empty.is_none() {
+            question.empty = Some(EmptyAnswer::Accept);
+        }
+        match present(engine.as_ref(), &question)? {
+            Asked::Value(value) => Ok(value),
+            Asked::Unanswered => Err(cancelled()),
+            Asked::Invalid => Err(invalid()),
+        }
+    }
+    /// Ask one question and decode its answer: `String` for text, `bool` for
+    /// a confirmation, the choice value for a select, and a `Vec` for a
+    /// multiselect.
+    pub fn ask<T: serde::de::DeserializeOwned>(&self, prompt: &Prompt) -> Result<T> {
+        serde_json::from_value(self.ask_value(prompt)?).map_err(|error| {
+            CliError::new(
+                "PROMPT_TYPE_MISMATCH",
+                format!(
+                    "The answer to '{}' has an unexpected type: {error}",
+                    prompt.message
+                ),
+            )
+        })
     }
 }
 #[derive(Debug, Clone)]
@@ -193,9 +479,7 @@ impl PromptEngine for TestPrompter {
         match self.answers.lock().expect("answer lock").pop_front() {
             Some(Answer::Value(value)) => Ok(Some(value)),
             Some(Answer::Skip) => Ok(None),
-            Some(Answer::Cancel) => {
-                Err(CliError::new("PROMPT_CANCELLED", "Prompt cancelled").exit_code(130))
-            }
+            Some(Answer::Cancel) => Err(cancelled()),
             None => Err(CliError::new(
                 "MISSING_PROMPT_ANSWER",
                 "No prompt answer supplied",

@@ -63,6 +63,8 @@ pub struct ConfigSettings {
     pub paths: Option<Vec<PathBuf>>,
     pub loaders: BTreeMap<String, Loader>,
     pub base_dir: Option<PathBuf>,
+    /// Whether `--no-config` skips configuration file discovery.
+    pub no_config_flag: bool,
 }
 impl ConfigSettings {
     pub fn new(name: impl Into<String>) -> Self {
@@ -71,7 +73,14 @@ impl ConfigSettings {
             paths: None,
             loaders: BTreeMap::new(),
             base_dir: None,
+            no_config_flag: false,
         }
+    }
+    /// Accept `--no-config` to skip configuration file discovery. The flag
+    /// works before or after the command name and conflicts with `--config`.
+    pub fn no_config_flag(mut self) -> Self {
+        self.no_config_flag = true;
+        self
     }
     pub fn paths(mut self, paths: impl IntoIterator<Item = PathBuf>) -> Self {
         self.paths = Some(paths.into_iter().collect());
