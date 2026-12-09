@@ -1683,3 +1683,20 @@ fn a_lone_dash_is_a_value_prefix_only_where_a_value_is_due() {
     );
     assert_eq!(ask(&app, &[], &["push", "--", "-"]), (0, list(&["-"])));
 }
+
+#[test]
+fn a_blocked_flags_request_reads_every_word_as_typed() {
+    let app = repo::app();
+    assert_eq!(
+        ask(&app, &["--blocked-flags"], &["switch", "--create"]),
+        (0, list(&["detach"]))
+    );
+    // There is no cursor word, so an unfinished one does not parse.
+    assert_eq!(
+        ask(&app, &["--blocked-flags"], &["switch", "--create", "--det"]),
+        (0, vec![])
+    );
+    // An ordinary request takes its last word as the cursor.
+    let (code, flags) = ask(&app, &[], &["switch", "--create", "--de"]);
+    assert_eq!((code, flags.contains(&"--detach".to_owned())), (0, false));
+}

@@ -3,8 +3,9 @@
 //! Generated shell scripts call `<program> __complete -- <words>` with the
 //! words of the command line, the last one being the word at the cursor. The
 //! reply is one candidate per line. Exit code 1 tells the script to fall back
-//! to its static candidates. No action, stage, prompt, config discovery, or
-//! stdin read runs.
+//! to its static candidates. A `--blocked-flags` request holds only the words
+//! before the cursor. No action, stage, prompt, config discovery, or stdin
+//! read runs.
 use crate::Cli;
 use crate::cli::Args;
 use crate::cli::ProgramSchema;

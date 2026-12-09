@@ -143,8 +143,10 @@ Fujo also differs in behavior:
 - The terminal size is read once when a run starts. Concurrent activities do
   not follow later resizes, and print static lines when the size is unknown.
 - Completion scripts do not complete `--help=<topic>` values.
-- During dynamic completion a lone `-` completes flag names. It is not passed
-  to a completer as a value prefix.
+- During dynamic completion a lone `-` where an argument could go completes
+  flag names. It is not passed to the argument's completer as a value prefix.
+  A flag that is waiting for its value still receives it, and so does an
+  argument after `--`.
 - Dynamic completers are Rust closures that run in the program. Scripts reach
   them through `<program> __complete`, so the program must be on `PATH`.
 

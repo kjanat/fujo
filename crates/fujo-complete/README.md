@@ -57,8 +57,13 @@ script calls the program before using its static completions:
 
 The last word is the one being completed. The program prints one candidate per
 line and exits with status 0. Status 1, or a missing program, selects the static
-completions. `--value-only` strips a `--flag=` prefix from candidates, and
-`--blocked-flags` asks for the names of flags the current words rule out.
+completions. `--value-only` strips a `--flag=` prefix from candidates.
+
+`--blocked-flags` asks for the names of flags the words rule out. It has no
+word being completed: every word counts as already typed, so pass only the
+words before the cursor. An unfinished word such as `--det` does not parse, and
+the reply then names no flags.
+
 `ProgramSchema::has_dynamic_completion()` reports whether a script contains
 this call. Fujo applications answer these requests automatically.
 
