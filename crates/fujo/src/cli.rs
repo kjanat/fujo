@@ -1361,14 +1361,26 @@ impl Args {
         }
         self.tokens.remove(index)
     }
-    /// Remove every occurrence and report whether there was one.
+    /// Remove every occurrence and report whether there was one. Like
+    /// `positions`, this leaves owned tokens and everything from `--` on.
     fn strip(&mut self, token: &str) -> bool {
-        let mut found = false;
-        while let Some(index) = self.find(|candidate| candidate == token) {
-            self.remove(index);
-            found = true;
-        }
-        found
+        let before = self.tokens.len();
+        let owned = std::mem::take(&mut self.owned);
+        let mut flags = owned.iter().copied();
+        let mut past_separator = false;
+        self.tokens.retain(|candidate| {
+            let flag = flags.next();
+            if !past_separator && flag != Some(true) {
+                if candidate == "--" {
+                    past_separator = true;
+                } else if candidate == token {
+                    return false;
+                }
+            }
+            self.owned.extend(flag);
+            true
+        });
+        self.tokens.len() != before
     }
 }
 #[derive(Default)]
@@ -1540,4 +1552,53 @@ pub(crate) fn os_text(value: &OsStr) -> Result<&str> {
     value
         .to_str()
         .ok_or_else(|| CliError::parse("INVALID_UTF8", "Text arguments must be valid UTF-8"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Args;
+
+    /// What `strip` must do: remove the first match until none is left.
+    fn strip_one_at_a_time(args: &mut Args, token: &str) -> bool {
+        let mut found = false;
+        while let Some(index) = args.find(|candidate| candidate == token) {
+            args.remove(index);
+            found = true;
+        }
+        found
+    }
+
+    #[test]
+    fn strip_leaves_owned_operands_and_tokens_after_the_separator() {
+        let mut args = Args {
+            tokens: ["--help", "--token", "--help", "x", "--help", "--", "--help"]
+                .map(Into::into)
+                .into(),
+            owned: vec![false, false, true, false, false, false, false],
+        };
+        assert!(args.strip("--help"));
+        assert_eq!(args.tokens, ["--token", "--help", "x", "--", "--help"]);
+        assert_eq!(args.owned, [false, true, false, false, false]);
+        assert!(!args.strip("--help"));
+        assert_eq!(args.tokens.len(), 5);
+        // Every short argument list agrees with removing one match at a time.
+        let words = ["--help", "--", "x"];
+        for length in 0..=5 {
+            for mut code in 0..6_usize.pow(length) {
+                let mut args = Args::default();
+                for _ in 0..length {
+                    args.tokens.push(words[code % 3].into());
+                    args.owned.push(code / 3 % 2 == 1);
+                    code /= 6;
+                }
+                let mut expected = args.clone();
+                assert_eq!(
+                    args.strip("--help"),
+                    strip_one_at_a_time(&mut expected, "--help"),
+                    "{expected:?}"
+                );
+                assert_eq!((args.tokens, args.owned), (expected.tokens, expected.owned));
+            }
+        }
+    }
 }
