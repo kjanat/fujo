@@ -1700,3 +1700,67 @@ fn a_blocked_flags_request_reads_every_word_as_typed() {
     let (code, flags) = ask(&app, &[], &["switch", "--create", "--de"]);
     assert_eq!((code, flags.contains(&"--detach".to_owned())), (0, false));
 }
+
+fn suggested_collections_app() -> fujo::Cli {
+    use fujo::{arg, value};
+    cli("demo").command(
+        command("fetch")
+            .flag(flag::array("remote", value::string()).suggestions(["origin", "upstream"]))
+            .flag(
+                flag::array("mirror", value::string())
+                    .variadic()
+                    .suggestions(["east", "west"]),
+            )
+            .flag(
+                flag::array("tags", value::string())
+                    .separator(fujo::delimiter!("::"))
+                    .suggestions(["stable", "beta"]),
+            )
+            .arg(
+                arg::string("branch")
+                    .suggestions(["main", "next"])
+                    .variadic(),
+            ),
+    )
+}
+
+#[test]
+fn scripts_keep_the_suggestions_of_collection_inputs() {
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        let script = generate(suggested_collections_app().schema(), shell);
+        for value in [
+            "origin", "upstream", "east", "west", "stable", "beta", "main", "next",
+        ] {
+            assert!(script.contains(value), "{shell:?}: {value}");
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "shell-tests")]
+fn every_shell_completes_the_suggestions_of_collection_inputs() {
+    let cases: &[&[&str]] = &[
+        &["demo", "fetch", "--remote", "or"],
+        &["demo", "fetch", "--remote=up"],
+        &["demo", "fetch", "--mirror", "ea"],
+        &["demo", "fetch", "--mirror", "east", "we"],
+        &["demo", "fetch", "--tags", "stable::be"],
+        &["demo", "fetch", "ma"],
+        &["demo", "fetch", "main", "ne"],
+    ];
+    let expected = [
+        "origin",
+        "--remote=upstream",
+        "east",
+        "west",
+        "stable::beta",
+        "main",
+        "next",
+    ];
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        let results = completion_results(&suggested_collections_app(), shell, cases);
+        for ((case, actual), expected) in cases.iter().zip(results).zip(expected) {
+            assert_eq!(actual, [expected], "{shell:?} {case:?}");
+        }
+    }
+}

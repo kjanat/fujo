@@ -64,8 +64,18 @@ impl Values {
             return Self::Dynamic;
         }
         if let Some(element) = &input.element {
+            let element = match Self::of(element) {
+                // Suggestions are declared on the collection and name its
+                // elements. The value of a key/value entry has none.
+                Self::Text | Self::Files
+                    if !input.suggestions.is_empty() && input.kind != Kind::KeyValue =>
+                {
+                    Self::Choices(input.suggestions.clone())
+                }
+                element => element,
+            };
             return Self::Collection {
-                element: Box::new(Self::of(element)),
+                element: Box::new(element),
                 delimiter: match &input.cli_split {
                     Split::Delimiter(value) => Some(value.as_str().to_owned()),
                     _ => None,
