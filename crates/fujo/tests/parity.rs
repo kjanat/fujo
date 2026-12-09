@@ -3128,3 +3128,30 @@ fn a_hyphen_value_is_owned_past_a_built_in_between_the_config_flag_and_its_path(
         assert_eq!(result.stdout, format!("{value}\n"), "{:?}", result.error);
     }
 }
+
+#[test]
+fn a_stdin_only_input_may_share_a_name_with_a_built_in_flag() {
+    // It has no command-line spelling, so it cannot collide with one.
+    let json = flag::string("json").stdin_with(StdinBinding::stdin_only());
+    let key = json.clone();
+    let build = || {
+        let key = key.clone();
+        Cli::new("demo").command(Command::new("load").flag(json.clone()).action(move |ctx| {
+            ctx.out.log(ctx.get(&key)?.unwrap_or_default());
+            Ok(())
+        }))
+    };
+    build().validate().unwrap();
+    let mut options = RunOptions::default();
+    options.resolve.stdin = Some("piped".into());
+    let result = build().execute(["load"], options);
+    assert_eq!(result.stdout, "piped\n", "{:?}", result.error);
+    // The built-in keeps its spelling.
+    let mut options = RunOptions::default();
+    options.resolve.stdin = Some("piped".into());
+    let result = build().execute(["load", "--json"], options);
+    assert!(result.error.is_none(), "{:?}", result.error);
+    // An input the command line can spell is still refused.
+    let app = Cli::new("demo").command(Command::new("load").flag(flag::string("json")));
+    assert_eq!(app.validate().unwrap_err().code, "RESERVED_FLAG");
+}

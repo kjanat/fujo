@@ -345,7 +345,8 @@ impl Cli {
         }
         fn check(command: &CommandSchema, reserved: &[&str]) -> Result<()> {
             command.validate()?;
-            for flag in &command.flags {
+            // An input the command line cannot spell collides with nothing.
+            for flag in command.flags.iter().filter(|flag| flag.accepts_argv()) {
                 for name in std::iter::once(&flag.name)
                     .chain(flag.aliases.iter().map(|a| &a.name))
                     .chain(flag.negated_name.iter())
