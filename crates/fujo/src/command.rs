@@ -291,9 +291,11 @@ impl Command {
     }
     /// Relate this command's inputs: `conflicts`, `requires`, `exactly_one`,
     /// `at_most_one`, or `all_or_none`. Values from the command line, stdin,
-    /// environment, config, or prompts count as supplied. Defaults do not.
-    /// The rule runs before any stage or action, appears in help and
-    /// definition documents, and hides conflicting flags from completions.
+    /// environment, config, or prompts count as supplied. Defaults do not,
+    /// and a boolean flag counts only when it resolves to `true`:
+    /// `--plain=false` supplies nothing. The rule runs before any stage or
+    /// action, appears in help and definition documents, and hides
+    /// conflicting flags from completions.
     ///
     /// ```
     /// use fujo::command::Constraint;

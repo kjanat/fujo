@@ -468,8 +468,9 @@ let body = flag::string("body").stdin_with(StdinBinding::stdin_only());
 | `.negatable()`           | `--no-dry-run`, `--noDryRun`, and `--no-dryRun` for `dryRun`    |
 | `stdin_only()`           | piped input only; the flag has no spelling, help, or completion |
 
-A variadic flag takes one value from `-p src` and `--path=src`; only the
-separate long form collects several. A separate boolean value must be a
+The long form of a variadic flag collects several values, whether the first is
+separate or attached: `--path=src lib` gives `src` and `lib`. The short form
+`-p src` takes exactly one. A separate boolean value must be a
 boolean literal, so `--color target` leaves `target` positional.
 
 `ctx.parse.flag("verbose")` reports how a flag was written: whether it was
