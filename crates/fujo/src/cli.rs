@@ -183,7 +183,9 @@ impl Cli {
         self
     }
     /// Use a different short version flag, such as `v` for `-v`. `--version`
-    /// keeps working and `-V` is no longer reserved.
+    /// keeps working and `-V` is no longer reserved. A letter that an enabled
+    /// built-in uses, such as `h` or `q`, fails validation with
+    /// `RESERVED_FLAG`.
     ///
     /// ```
     /// use fujo::Cli;
@@ -321,6 +323,13 @@ impl Cli {
                 return Err(CliError::new(
                     "INVALID_SCHEMA",
                     "A version alias must be a single character",
+                ));
+            }
+            // The built-ins read their short flags first, or lose them to the alias.
+            if reserved.contains(&version_short.as_str()) {
+                return Err(CliError::new(
+                    "RESERVED_FLAG",
+                    format!("Version alias -{version_short} conflicts with a built-in flag"),
                 ));
             }
             reserved.extend(["version", version_short.as_str()]);

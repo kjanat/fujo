@@ -162,7 +162,8 @@ impl ProgramSchema {
             self.no_config_flag,
         )
     }
-    /// Use a different short version flag, such as `v` for `-v`.
+    /// Use a different short version flag, such as `v` for `-v`. With a
+    /// version set, a letter that an enabled built-in uses fails validation.
     pub fn version_alias(mut self, alias: impl AsRef<str>) -> Self {
         self.version_alias = Some(format!("-{}", alias.as_ref().trim_start_matches('-')));
         self
@@ -273,6 +274,18 @@ impl ProgramSchema {
             return Err(CliError::new(
                 "INVALID_SCHEMA",
                 "A version alias must be a single character",
+            ));
+        }
+        let version_short = self.version_short();
+        if self.version.is_some()
+            && self
+                .global_flags()
+                .iter()
+                .any(|flag| flag.long != "--version" && flag.short == Some(version_short))
+        {
+            return Err(CliError::new(
+                "RESERVED_FLAG",
+                format!("Version alias {version_short} conflicts with a built-in flag"),
             ));
         }
         let root = CommandSchema::new(&self.name);

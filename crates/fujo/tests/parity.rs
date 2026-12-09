@@ -2555,3 +2555,46 @@ fn hyphen_value_ownership_follows_inheritance_defaults_and_failed_routes() {
         assert_eq!(host.read.lock().unwrap().len(), 1, "{argv:?}");
     }
 }
+
+#[test]
+fn a_version_alias_cannot_take_an_enabled_built_in_short_flag() {
+    let build = |alias: char| {
+        Cli::new("app")
+            .version("1.2.3")
+            .version_alias(alias)
+            .default(Command::new("app").action(|ctx| {
+                ctx.out.log("ran");
+                Ok(())
+            }))
+    };
+    for alias in ['q', 'h'] {
+        let app = build(alias);
+        let error = app.validate().unwrap_err();
+        assert_eq!(error.code, "RESERVED_FLAG", "{alias}");
+        assert_eq!(
+            error.message,
+            format!("Version alias -{alias} conflicts with a built-in flag")
+        );
+        assert_eq!(app.schema().validate().unwrap_err().code, "RESERVED_FLAG");
+        let result = app.execute([format!("-{alias}")], RunOptions::default());
+        assert_eq!(code(&result), "RESERVED_FLAG", "{alias}");
+        assert_eq!(result.stdout, "");
+    }
+    // Other letters stay valid, and a released built-in frees its letter.
+    assert!(build('v').validate().is_ok());
+    let freed = build('q').builtins(fujo::cli::Builtins {
+        quiet: false,
+        ..Default::default()
+    });
+    assert!(freed.schema().validate().is_ok());
+    assert_eq!(
+        freed.execute(["-q"], RunOptions::default()).stdout,
+        "1.2.3\n"
+    );
+    // Without a version there is no version flag to collide.
+    let unversioned = Cli::new("app")
+        .version_alias('q')
+        .default(Command::new("app").action(|_| Ok(())));
+    assert!(unversioned.validate().is_ok());
+    assert!(unversioned.schema().validate().is_ok());
+}

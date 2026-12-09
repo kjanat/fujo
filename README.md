@@ -683,7 +683,9 @@ path first. Set CLI-wide help options with `Cli::help(...)`. Settings on
 `RunOptions.help` win over them. A setting left at its default inherits, unless
 `HelpOptions::width`, `flag_order`, or `show_advanced` set it.
 
-`Cli::version_alias('v')` replaces `-V` as the short version flag.
+`Cli::version_alias('v')` replaces `-V` as the short version flag. A letter that
+an enabled built-in uses, such as `h` or `q`, fails validation with
+`RESERVED_FLAG`.
 
 Enable `.completions()` to add a command and flag:
 
