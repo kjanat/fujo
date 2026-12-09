@@ -2343,3 +2343,23 @@ fn a_type_mismatch_never_quotes_a_secret_answer() {
     assert!(!result.stderr.contains("hunter2"), "{}", result.stderr);
     assert!(!format!("{:?}", result.error).contains("hunter2"));
 }
+
+#[test]
+fn a_required_input_suggestion_names_its_first_environment_variable() {
+    let token = flag::string("token").env("A").env("B").required();
+    let app = noop(Command::new("x").flag(token.clone()));
+    let error = app
+        .execute([] as [&str; 0], RunOptions::default())
+        .error
+        .unwrap();
+    assert_eq!(
+        error.suggest.as_deref(),
+        Some("Provide --token <value> or set A")
+    );
+    // Either variable supplies the value.
+    let resolved = app
+        .execute([] as [&str; 0], env(&[("B", "from-b")]))
+        .resolved
+        .unwrap();
+    assert_eq!(resolved.get(&token).unwrap(), "from-b");
+}
