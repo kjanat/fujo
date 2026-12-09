@@ -1318,8 +1318,9 @@ fn scripts_list_the_configured_version_alias_and_no_config_flag() {
     }
 }
 
-/// Install a `repo` program that answers `__complete` from the application
-/// itself, and records any request the cases did not predict.
+/// Install a program that answers `__complete` from the application itself.
+/// It records the requests it answered in `<program>.matched` and any request
+/// the cases did not predict in `<program>.missed`.
 #[cfg(feature = "shell-tests")]
 fn install(app: &fujo::Cli, dir: &std::path::Path, cases: &[&[&str]]) {
     let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
@@ -1339,7 +1340,10 @@ fn install(app: &fujo::Cli, dir: &std::path::Path, cases: &[&[&str]]) {
         "#!/bin/sh\n[ \"$1\" = __complete ] || exit 64\nshift\nIFS=$(printf '\\037')\nkey=\"$*\"\ncase \"$key\" in\n",
     );
     for (key, (code, candidates)) in table {
-        stub.push_str(&format!("  {}) ", quote(&key)));
+        stub.push_str(&format!(
+            "  {}) printf '%s\\n' \"$key\" | tr '\\037' ' ' >> \"$0.matched\"; ",
+            quote(&key)
+        ));
         if !candidates.is_empty() {
             let lines: Vec<_> = candidates.iter().map(|value| quote(value)).collect();
             stub.push_str(&format!("printf '%s\\n' {}; ", lines.join(" ")));
@@ -1867,12 +1871,39 @@ fn static_values_answer_when_the_program_does_not() {
         &["fallbackdemo", "push", "--bogus", "or"],
         &["fallbackdemo", "push", "--bogus", "--branch", "main", "up"],
     ];
+    for case in declined {
+        for mode in [&[][..], &["--value-only"]] {
+            assert_eq!(ask(&app, mode, &case[1..]), (1, vec![]), "{case:?}");
+        }
+    }
     for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
         // No program is installed, so every request fails.
         let missing = completion_results(&app, shell, cases);
         let dir = workspace();
         install(&app, dir.path(), declined);
         let refused = script_results_in(dir.path(), shell, declined, generate(app.schema(), shell));
+        // A request the stub does not know also exits 1, and so would a
+        // script that never asked. Neither may stand in for the decline.
+        let log = |name: &str| {
+            std::fs::read_to_string(dir.path().join(format!("bin/fallbackdemo.{name}")))
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            log("missed"),
+            "",
+            "{shell:?} sent requests the cases do not explain"
+        );
+        let matched = log("matched");
+        for case in declined {
+            let words = case[1..].join(" ");
+            let asked = [format!("-- {words}"), format!("--value-only -- {words}")];
+            assert!(
+                matched
+                    .lines()
+                    .any(|line| asked.iter().any(|request| request == line)),
+                "{shell:?} never asked the program about {case:?}: {matched}"
+            );
+        }
         for (results, cases) in [(missing, cases), (refused, declined)] {
             for ((case, actual), expected) in cases.iter().zip(results).zip(expected) {
                 assert_eq!(actual, [expected], "{shell:?} {case:?}");
