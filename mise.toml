@@ -3,6 +3,7 @@
 
 [tools]
 "github:kjanat/runner" = "0.28.0"
+powershell = "7.7.1"
 
 [tools."github:kjanat/kprint"]
 version = "0.64.1"
