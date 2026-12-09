@@ -2913,3 +2913,27 @@ fn a_flag_comparator_from_the_cli_outranks_a_flag_order_set_for_the_run() {
         ["apple", "mango", "zebra"]
     );
 }
+
+#[test]
+fn a_required_input_suggestion_names_every_source_but_a_prompt() {
+    let suggestion = |name: fujo::schema::Flag<String, fujo::schema::Required>| {
+        let error = noop(Command::new("x").flag(name))
+            .execute([] as [&str; 0], RunOptions::default())
+            .error
+            .unwrap();
+        assert_eq!(error.code, "REQUIRED_FLAG");
+        error.suggest.unwrap()
+    };
+    let prompted = || flag::string("name").prompt(Prompt::input("Name"));
+    assert_eq!(suggestion(prompted().required()), "Provide --name <value>");
+    assert_eq!(
+        suggestion(
+            prompted()
+                .stdin()
+                .env("NAME")
+                .config("user.name")
+                .required()
+        ),
+        "Provide --name <value>, pipe a value to stdin or pass --name -, set NAME, or add user.name to config"
+    );
+}

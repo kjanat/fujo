@@ -134,9 +134,11 @@ Fujo also differs in behavior:
 - Help keeps Fujo's layout. Groups, topics, details, and constraints appear as
   sections of that layout, so text differs from DreamCLI's.
 - A missing required input reports `Required --name is missing`. The suggestion
-  lists the kinds of source that can supply it, as DreamCLI's does. It names
-  only the first of several environment variables: for `.env("A").env("B")`
-  it says `set A`, although either variable supplies the value.
+  names the command line, stdin, environment, and configuration sources that
+  can supply it, as DreamCLI's does. It never names a prompt: a flag with a
+  prompt and no other binding gets `Provide --name <value>` alone. It names only
+  the first of several environment variables: for `.env("A").env("B")` it says
+  `set A`, although either variable supplies the value.
 - A custom prompt engine is asked a password prompt only when its
   `supports_hidden()` returns `true`. DreamCLI passes password prompts to any
   custom engine.
