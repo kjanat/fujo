@@ -1129,11 +1129,11 @@ fn fish(
                 continue;
             };
             let action = match Values::of(flag) {
-                Values::Collection { element, .. } => match *element {
-                    Values::Choices(choices) => format!("-f -a {}", fish_words(&choices)),
-                    Values::Files => "-F".to_owned(),
-                    _ => continue,
-                },
+                // The helper keeps the elements already written in the word.
+                Values::Collection { element, .. } if *element == Values::Text => continue,
+                values @ Values::Collection { .. } => {
+                    format!("-f -a {}", fish_collection_action(&values, function))
+                }
                 Values::Dynamic => format!("-f -a '({function}_dynamic)'"),
                 _ => continue,
             };

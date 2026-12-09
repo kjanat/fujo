@@ -1764,3 +1764,44 @@ fn every_shell_completes_the_suggestions_of_collection_inputs() {
         }
     }
 }
+
+#[test]
+#[cfg(feature = "shell-tests")]
+fn later_values_of_a_variadic_flag_keep_their_earlier_elements() {
+    use fujo::value;
+    let app = cli("demo").command(
+        command("build")
+            .flag(
+                flag::array("target", value::enumeration(["linux", "macos", "windows"]))
+                    .variadic()
+                    .separator(fujo::delimiter!("::")),
+            )
+            .flag(
+                flag::array("paths", value::path())
+                    .variadic()
+                    .separator(fujo::delimiter!("::")),
+            ),
+    );
+    let cases: &[&[&str]] = &[
+        &["demo", "build", "--target", "linux::ma"],
+        &["demo", "build", "--target", "linux", "ma"],
+        &["demo", "build", "--target", "linux", "linux::ma"],
+        &["demo", "build", "--target", "linux", "linux::macos::wi"],
+        &["demo", "build", "--paths", "old", "in"],
+        &["demo", "build", "--paths", "old", "old::in"],
+    ];
+    let expected = [
+        "linux::macos",
+        "macos",
+        "linux::macos",
+        "linux::macos::windows",
+        "input.txt",
+        "old::input.txt",
+    ];
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        let results = completion_results(&app, shell, cases);
+        for ((case, actual), expected) in cases.iter().zip(results).zip(expected) {
+            assert_eq!(actual, [expected], "{shell:?} {case:?}");
+        }
+    }
+}
