@@ -668,7 +668,9 @@ declaration order unless `HelpOptions::group_order` names them first.
 group alone. `.details(...)` adds paragraphs below the description. Flags with
 choices list them on their help line. `HelpOptions::flag_spelling` selects
 kebab-case or declared spellings, and `command_header(true)` prints the command
-path first. Set CLI-wide help options with `Cli::help(...)`.
+path first. Set CLI-wide help options with `Cli::help(...)`. Settings on
+`RunOptions.help` win over them. A setting left at its default inherits, unless
+`HelpOptions::width`, `flag_order`, or `show_advanced` set it.
 
 `Cli::version_alias('v')` replaces `-V` as the short version flag.
 

@@ -45,6 +45,17 @@ pub struct HelpOptions {
     pub command_header: Option<bool>,
     /// The namespace shown on relative environment variable names.
     pub env_prefix: Option<String>,
+    /// The settings a method of this type fixed. They hold over a CLI's
+    /// defaults even at their default value.
+    pub pinned: Pinned,
+}
+/// Which help settings were fixed by a [`HelpOptions`] method rather than
+/// left as they were.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pinned {
+    width: bool,
+    flag_order: bool,
+    show_advanced: bool,
 }
 impl std::fmt::Debug for HelpOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -81,13 +92,49 @@ impl HelpOptions {
         self.command_header = Some(enabled);
         self
     }
-    /// Take every setting still at its default from `defaults`.
+    /// Wrap at this many columns. The width then holds over a CLI's default
+    /// even when it is the built-in 80, which a plain field cannot express.
+    ///
+    /// ```
+    /// use fujo::help::HelpOptions;
+    /// use fujo::{Cli, Command, RunOptions};
+    /// let narrow = HelpOptions { width: 20, ..Default::default() };
+    /// let app = Cli::new("app")
+    ///     .help(narrow)
+    ///     .default(Command::new("app").describe("Print one line of text").action(|_| Ok(())));
+    /// let help = |help| app.execute(["--help"], RunOptions { help, ..Default::default() }).stdout;
+    /// assert!(help(HelpOptions::default()).contains("Print one line of\ntext"));
+    /// assert!(help(HelpOptions::default().width(80)).contains("Print one line of text"));
+    /// ```
+    pub fn width(mut self, width: usize) -> Self {
+        self.width = width;
+        self.pinned.width = true;
+        self
+    }
+    /// List flags in this order, even over a CLI's default order.
+    pub fn flag_order(mut self, order: FlagOrder) -> Self {
+        self.flag_order = order;
+        self.pinned.flag_order = true;
+        self
+    }
+    /// List advanced flags or hide them, even over a CLI's default.
+    /// `--help=all` always lists them.
+    pub fn show_advanced(mut self, enabled: bool) -> Self {
+        self.show_advanced = enabled;
+        self.pinned.show_advanced = true;
+        self
+    }
+    /// Take from `defaults` every setting that is at its default and that no
+    /// method fixed.
     pub(crate) fn inherit(&mut self, defaults: &HelpOptions) {
-        if self.width == DEFAULT_WIDTH {
+        if !self.pinned.width && self.width == DEFAULT_WIDTH {
             self.width = defaults.width;
         }
-        if matches!(self.flag_order, FlagOrder::Alphabetical) {
+        if !self.pinned.flag_order && matches!(self.flag_order, FlagOrder::Alphabetical) {
             self.flag_order = defaults.flag_order;
+        }
+        if !self.pinned.show_advanced && !self.show_advanced {
+            self.show_advanced = defaults.show_advanced;
         }
         if self.sort_flags.is_none() {
             self.sort_flags = defaults.sort_flags.clone();
@@ -112,6 +159,7 @@ impl Default for HelpOptions {
             flag_spelling: None,
             command_header: None,
             env_prefix: None,
+            pinned: Pinned::default(),
         }
     }
 }

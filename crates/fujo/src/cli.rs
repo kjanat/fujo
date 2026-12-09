@@ -222,7 +222,8 @@ impl Cli {
         self.schema.env_prefix = Some(prefix.into());
         self
     }
-    /// Help defaults for this CLI. A value set on `RunOptions::help` wins.
+    /// Help defaults for this CLI. A setting on `RunOptions::help` wins when it
+    /// differs from its default or was set with a `HelpOptions` method.
     /// The group order also appears in definition documents.
     pub fn help(mut self, options: help::HelpOptions) -> Self {
         self.schema.group_order = options.group_order.clone();
@@ -685,7 +686,7 @@ impl Cli {
                     if options.output.json {
                         output.json(&self.definition())?;
                     } else {
-                        options.help.show_advanced = scope == HelpScope::All;
+                        options.help.show_advanced |= scope == HelpScope::All;
                         output.raw_stdout(&help::root_help(&self.schema, &options.help));
                     }
                 }
@@ -706,7 +707,7 @@ impl Cli {
                             Some(&self.schema),
                         ));
                     } else {
-                        options.help.show_advanced = scope == HelpScope::All;
+                        options.help.show_advanced |= scope == HelpScope::All;
                         output.raw_stdout(&help::command_help(
                             &invocation.schema,
                             &bin(&invocation),

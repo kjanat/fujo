@@ -1822,3 +1822,83 @@ Runners options:
 "
     );
 }
+
+#[test]
+fn run_help_options_win_over_the_cli_defaults() {
+    let text = "one two three four five six seven eight nine ten eleven twelve";
+    let app = || {
+        noop(
+            Command::new("app")
+                .describe(text)
+                .flag(flag::boolean("zeta"))
+                .flag(flag::boolean("alpha")),
+        )
+    };
+    let help = |app: Cli, help: HelpOptions| {
+        let options = RunOptions {
+            help,
+            ..Default::default()
+        };
+        app.execute(["--help"], options).stdout
+    };
+    let narrow = HelpOptions {
+        width: 40,
+        ..Default::default()
+    };
+    // An unset width inherits the CLI's. A width set by the run stays, even
+    // when it equals the built-in default.
+    let inherited = help(app().help(narrow.clone()), HelpOptions::default());
+    assert!(inherited.contains("seven eight\nnine ten"), "{inherited}");
+    let explicit = help(app().help(narrow), HelpOptions::default().width(80));
+    assert!(explicit.contains(&format!("\n{text}\n")), "{explicit}");
+    let declared = HelpOptions {
+        flag_order: fujo::help::FlagOrder::Declaration,
+        ..Default::default()
+    };
+    let inherited = help(app().help(declared.clone()), HelpOptions::default());
+    assert!(
+        inherited.find("--zeta").unwrap() < inherited.find("--alpha").unwrap(),
+        "{inherited}"
+    );
+    let explicit = help(
+        app().help(declared),
+        HelpOptions::default().flag_order(fujo::help::FlagOrder::Alphabetical),
+    );
+    assert!(
+        explicit.find("--alpha").unwrap() < explicit.find("--zeta").unwrap(),
+        "{explicit}"
+    );
+}
+
+#[test]
+fn short_help_keeps_an_enabled_show_advanced_setting() {
+    let shown = |help: &str| help.contains("--isolate") && help.contains("--trace");
+    let advanced = || HelpOptions {
+        show_advanced: true,
+        ..Default::default()
+    };
+    let options = |help: HelpOptions| RunOptions {
+        help,
+        ..Default::default()
+    };
+    // Set for the run.
+    let help = noop(grouped()).execute(["--help"], options(advanced()));
+    assert!(shown(&help.stdout), "{}", help.stdout);
+    assert!(!help.stdout.contains("--help=all"), "{}", help.stdout);
+    // Set as the CLI's default.
+    let app = || noop(grouped()).help(advanced());
+    let help = app().execute(["--help"], RunOptions::default()).stdout;
+    assert!(shown(&help), "{help}");
+    // The run can turn the CLI's default off again, and `--help=all` still
+    // lists everything.
+    let off = || options(HelpOptions::default().show_advanced(false));
+    let help = app().execute(["--help"], off()).stdout;
+    assert!(!shown(&help), "{help}");
+    assert!(shown(&app().execute(["--help=all"], off()).stdout));
+    assert!(!shown(&run(grouped(), &["--help"]).stdout));
+    assert!(shown(&run(grouped(), &["--help=all"]).stdout));
+    // Help for a named command follows the same rule.
+    let nested = Cli::new("app").command(grouped().action(|_| Ok(())));
+    let help = nested.execute(["check", "--help"], options(advanced()));
+    assert!(shown(&help.stdout), "{}", help.stdout);
+}
