@@ -189,7 +189,7 @@ impl Cli {
         options: ParseOptions,
     ) -> Result<Option<Reached>, ()> {
         let tokens: Vec<OsString> = words.iter().map(OsString::from).collect();
-        let owned = parse::hyphen_operands(&tokens, &self.all_flags(), options);
+        let owned = self.owned_operands(&tokens, options);
         let mut args = Args { tokens, owned };
         if self.schema().config
             && let Err(error) = crate::cli::extract_config(&mut args, self.schema().no_config_flag)

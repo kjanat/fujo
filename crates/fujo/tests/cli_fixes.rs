@@ -146,3 +146,64 @@ fn json_layout_follows_the_stdout_terminal() {
     let result = app.run_with(["--json"], plain(), &Host::new(true, true));
     assert_eq!(result.stdout, lines, "{:?}", result.error);
 }
+
+#[test]
+fn a_hyphen_value_is_owned_when_a_sibling_declares_the_flag_plainly() {
+    // `take` reads hyphen values for `token`; `keep` declares an ordinary
+    // `token`. Either declaration order and either flag position works.
+    let build = |hyphen_first: bool| {
+        let token = fujo::flag::string("token").allow_hyphen_values();
+        let key = token.clone();
+        let take = command("take")
+            .flag(token)
+            .arg(
+                fujo::arg::string("target")
+                    .optional()
+                    .complete(|_| Ok(vec!["x".to_owned(), "y".to_owned()])),
+            )
+            .action(move |ctx| {
+                ctx.out.log(ctx.get(&key)?.unwrap_or_default());
+                Ok(())
+            });
+        let keep = command("keep")
+            .flag(fujo::flag::string("token"))
+            .action(|_| Ok(()));
+        let app = cli("demo").version("1.0.0");
+        #[cfg(feature = "completion")]
+        let app = app.completions();
+        if hyphen_first {
+            app.command(take).command(keep)
+        } else {
+            app.command(keep).command(take)
+        }
+    };
+    for hyphen_first in [true, false] {
+        let app = build(hyphen_first);
+        for value in ["--json", "--help", "--version", "-q", "-h"] {
+            for argv in [["take", "--token", value], ["--token", value, "take"]] {
+                let result = app.execute(argv, RunOptions::default());
+                assert_eq!(
+                    result.stdout,
+                    format!("{value}\n"),
+                    "{hyphen_first} {argv:?} {:?}",
+                    result.error
+                );
+            }
+        }
+        // The ordinary declaration still leaves the built-in to the run.
+        let result = app.execute(["keep", "--token", "--json"], RunOptions::default());
+        assert_eq!(result.error.unwrap().code, "MISSING_VALUE");
+        // Completion reads the value as the run does, so the argument is next.
+        #[cfg(feature = "completion")]
+        for value in ["--json", "-q"] {
+            let words: Vec<std::ffi::OsString> =
+                ["--", "take", "--token", value, ""].map(Into::into).into();
+            let reply = app.complete(&words, Default::default(), &Default::default());
+            assert_eq!(
+                (reply.exit_code, reply.candidates),
+                (0, vec!["x".to_owned(), "y".to_owned()]),
+                "{hyphen_first} {value}"
+            );
+        }
+    }
+}
