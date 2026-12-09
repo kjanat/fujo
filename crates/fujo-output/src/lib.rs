@@ -31,7 +31,12 @@ pub struct TerminalSize {
 #[derive(Debug, Clone, Default)]
 pub struct OutputOptions {
     pub json: bool,
+    /// Whether output goes to a terminal. Activities, which draw on stderr,
+    /// follow this.
     pub tty: bool,
+    /// Whether stdout is a terminal, when that differs from `tty`. JSON is
+    /// indented only on a terminal. A runtime sets this for `run`.
+    pub stdout_tty: Option<bool>,
     pub verbosity: Verbosity,
     pub color: bool,
     /// The terminal's dimensions, when they are known. A runtime supplies
@@ -175,10 +180,11 @@ impl Output {
     }
     /// Write a JSON value to stdout.
     ///
-    /// A terminal gets indented output, colored when color is on. A pipe and
-    /// JSON mode get one compact line.
+    /// A terminal on stdout gets indented output, colored when color is on.
+    /// A pipe and JSON mode get one compact line.
     pub fn json(&self, value: &impl Serialize) -> Result<()> {
-        if !self.options.tty || self.options.json {
+        let terminal = self.options.stdout_tty.unwrap_or(self.options.tty);
+        if !terminal || self.options.json {
             return self.json_line(value);
         }
         let mut text = serde_json::to_string_pretty(value)?;
@@ -694,5 +700,22 @@ mod tests {
         assert_eq!(out.captured().stdout, "first\nsecond\n");
         assert_eq!(out.report().0.stdout, "first\nsecond\n");
         out.finish().unwrap();
+    }
+    #[test]
+    fn json_layout_follows_stdout_when_it_differs_from_the_activity_terminal() {
+        let write = |tty: bool, stdout_tty: Option<bool>| {
+            let out = Output::capture(OutputOptions {
+                tty,
+                stdout_tty,
+                ..Default::default()
+            });
+            out.json(&json!({"ok": true})).unwrap();
+            out.captured().stdout
+        };
+        let (compact, indented) = ("{\"ok\":true}\n", "{\n  \"ok\": true\n}\n");
+        assert_eq!(write(true, Some(false)), compact);
+        assert_eq!(write(false, Some(true)), indented);
+        assert_eq!(write(true, None), indented);
+        assert_eq!(write(false, None), compact);
     }
 }

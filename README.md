@@ -634,8 +634,9 @@ item count on each update. Logs and tables clear the activity line while they
 print, then restore it. Completing or dropping a spinner stops and joins its
 timer. Piped output and JSON or quiet mode suppress activities.
 
-`ctx.out.json(...)` indents and colors JSON in a terminal and writes one compact
-line when piped or in JSON mode. Color follows `RunOptions.color`, then
+`ctx.out.json(...)` indents and colors JSON when stdout is a terminal. It writes
+one compact line when stdout is piped or in JSON mode, whatever stderr is
+connected to. Activities follow stderr. Color follows `RunOptions.color`, then
 `NO_COLOR` and `FORCE_COLOR`, then whether stdout is a terminal.
 `ctx.out.terminal_size()` returns the columns and rows read when the run started.
 

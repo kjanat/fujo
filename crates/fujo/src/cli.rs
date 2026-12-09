@@ -705,6 +705,7 @@ impl Cli {
         };
         if let Some(runtime) = runtime {
             options.output.tty = runtime.stderr_is_tty();
+            options.output.stdout_tty = Some(runtime.stdout_is_tty());
             if options.output.terminal_size.is_none() {
                 options.output.terminal_size = runtime.terminal_size();
             }

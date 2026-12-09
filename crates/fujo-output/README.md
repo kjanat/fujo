@@ -43,9 +43,10 @@ serialized values to stdout.
 `Output::table()` accepts JSON rows and `Column` definitions. Choose
 `TableFormat::Pretty`, `Csv`, `Tsv`, or `Json` for the output format.
 
-`Output::json()` indents and colors its output in a terminal and writes one
-compact line otherwise. `terminal_size()` returns the size supplied in
-`OutputOptions`.
+`Output::json()` indents and colors its output when stdout is a terminal. It
+writes one compact line when stdout is piped or in JSON mode. Activities follow
+`OutputOptions::tty`; set `stdout_tty` when stdout differs from it.
+`terminal_size()` returns the size supplied in `OutputOptions`.
 
 `spinner_with()` and `progress_with()` accept `ActivityOptions::concurrent()`
 to draw several activities at once, one line each. `Spinner::wrap()`,

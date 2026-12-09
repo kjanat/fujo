@@ -109,3 +109,40 @@ fn the_config_flag_appears_in_help_and_completions_only_when_configured() {
         assert!(generate(configured.schema(), Shell::Fish).contains("-l 'config' -r -F\n"));
     }
 }
+
+#[test]
+fn json_layout_follows_the_stdout_terminal() {
+    let app = cli("demo").default(command("run").action(|ctx| {
+        ctx.out.json(&fujo::json!({"name": "a", "n": 1}))?;
+        ctx.out.json(&fujo::json!({"name": "b", "n": 2}))
+    }));
+    let plain = || RunOptions {
+        color: Some(false),
+        ..Default::default()
+    };
+    let lines = "{\"n\":1,\"name\":\"a\"}\n{\"n\":2,\"name\":\"b\"}\n";
+    let indented = "{\n  \"n\": 1,\n  \"name\": \"a\"\n}\n{\n  \"n\": 2,\n  \"name\": \"b\"\n}\n";
+    // A pipe gets one value per line even while stderr is a terminal.
+    let host = Host::new(false, true);
+    let result = app.run_with(Vec::<String>::new(), plain(), &host);
+    assert_eq!(result.stdout, lines, "{:?}", result.error);
+    assert!(host.options().tty, "activities still follow stderr");
+    // A terminal gets indented values even while stderr is redirected.
+    let host = Host::new(true, false);
+    let result = app.run_with(Vec::<String>::new(), plain(), &host);
+    assert_eq!(result.stdout, indented, "{:?}", result.error);
+    assert!(!host.options().tty);
+    assert_eq!(
+        app.run_with(Vec::<String>::new(), plain(), &Host::new(true, true))
+            .stdout,
+        indented
+    );
+    assert_eq!(
+        app.run_with(Vec::<String>::new(), plain(), &Host::new(false, false))
+            .stdout,
+        lines
+    );
+    // JSON mode stays compact on a terminal.
+    let result = app.run_with(["--json"], plain(), &Host::new(true, true));
+    assert_eq!(result.stdout, lines, "{:?}", result.error);
+}

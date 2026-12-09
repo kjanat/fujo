@@ -34,8 +34,9 @@ across five crates.
   detail paragraphs, choice lists, flag spelling, and a command header.
 - The CLI supports a configurable short version flag, `--no-config`, argv
   transforms in plugins, a color option, and inspection without execution.
-- Output reports the terminal size, pretty-prints JSON in a terminal, draws
-  concurrent activities, and finishes a spinner from a result.
+- Output reports the terminal size, pretty-prints JSON when stdout is a
+  terminal, draws concurrent activities, and finishes a spinner from a result.
+  JSON mode (`--json`) stays one compact line per value, even on a terminal.
 - Prompts include hidden passwords, trim and empty-answer policies, selection
   bounds, an attempt limit, and questions asked from a handler.
 - Completions offer static suggestions, call the program for dynamic
