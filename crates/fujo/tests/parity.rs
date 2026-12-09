@@ -2637,3 +2637,34 @@ fn a_named_help_topic_is_shown_despite_a_config_flag_without_a_path() {
         assert_eq!(result.error.unwrap().message, "--config requires a path");
     }
 }
+
+#[test]
+fn a_match_reports_the_inputs_it_executes_with() {
+    let limit = flag::parse::<u32>("limit").default(20);
+    let app = Cli::new("reports").command(Command::new("export").inputs(limit.clone()).action(
+        |ctx, limit, ()| {
+            ctx.out.log(format!("Exporting {limit} rows"));
+            Ok(())
+        },
+    ));
+    let inspect = || {
+        let Inspection::Match(mut found) =
+            app.inspect(["export", "--limit", "5"], RunOptions::default())
+        else {
+            panic!("expected a match");
+        };
+        // The public copy is for reading. Replacing it changes nothing.
+        found.resolved = Default::default();
+        found.parse = Default::default();
+        found
+    };
+    let result = inspect().execute();
+    assert_eq!(result.stdout, "Exporting 5 rows\n");
+    assert_eq!(result.resolved.unwrap().get(&limit).unwrap(), 5);
+    let result = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(inspect().execute_async());
+    assert_eq!(result.stdout, "Exporting 5 rows\n");
+    assert_eq!(result.resolved.unwrap().get(&limit).unwrap(), 5);
+}

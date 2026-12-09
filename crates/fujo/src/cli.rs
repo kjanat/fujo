@@ -1283,7 +1283,10 @@ pub enum Inspection<'a> {
 pub struct Match<'a> {
     /// The canonical route, such as `["repo", "list"]`. Empty for the default command.
     pub path: Vec<String>,
+    /// A copy of the resolved inputs to read. The command runs with, and the
+    /// result reports, the inputs as they were resolved, whatever is written here.
     pub resolved: crate::Resolved,
+    /// A copy of the parse record, read-only in the same way.
     pub parse: ParseContext,
     cli: &'a Cli,
     output: Output,
@@ -1302,13 +1305,15 @@ impl Match<'_> {
     /// constraints and checks, deprecation warnings, plugin hooks, stages,
     /// and the action. Failures appear in the returned result.
     pub fn execute(self) -> RunResult {
+        let resolved = self.pending.context.inputs.clone();
         let run = self.cli.run_pending(*self.pending);
-        self.cli.finish_run(self.output, Some(self.resolved), run)
+        self.cli.finish_run(self.output, Some(resolved), run)
     }
     /// [`Match::execute`] for commands with asynchronous stages or actions.
     pub async fn execute_async(self) -> RunResult {
+        let resolved = self.pending.context.inputs.clone();
         let run = self.cli.run_pending_async(*self.pending).await;
-        self.cli.finish_run(self.output, Some(self.resolved), run)
+        self.cli.finish_run(self.output, Some(resolved), run)
     }
 }
 /// Arguments and the dash-prefixed tokens among them that are flag values.
