@@ -1322,7 +1322,6 @@ fn scripts_list_the_configured_version_alias_and_no_config_flag() {
 /// itself, and records any request the cases did not predict.
 #[cfg(feature = "shell-tests")]
 fn install(app: &fujo::Cli, dir: &std::path::Path, cases: &[&[&str]]) {
-    use std::os::unix::fs::PermissionsExt;
     let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
     let mut table = std::collections::BTreeMap::new();
     for words in cases {
@@ -1354,7 +1353,11 @@ fn install(app: &fujo::Cli, dir: &std::path::Path, cases: &[&[&str]]) {
     std::fs::create_dir_all(&bin).unwrap();
     let program = bin.join(app.schema().name.as_str());
     std::fs::write(&program, stub).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
 #[cfg(feature = "shell-tests")]
