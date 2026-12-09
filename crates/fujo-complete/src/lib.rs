@@ -47,8 +47,9 @@ enum Values {
     Text,
     Files,
     Choices(Vec<String>),
-    /// Candidates the program computes when asked.
-    Dynamic,
+    /// Candidates the program computes when asked, and the values a script
+    /// offers when the program is missing or declines to answer.
+    Dynamic(Box<Values>),
     Collection {
         element: Box<Values>,
         delimiter: Option<String>,
@@ -61,8 +62,12 @@ impl Values {
             return Self::Text;
         }
         if input.dynamic_completion {
-            return Self::Dynamic;
+            return Self::Dynamic(Box::new(Self::fixed(input)));
         }
+        Self::fixed(input)
+    }
+    /// The values a script can hold itself.
+    fn fixed(input: &InputSchema) -> Self {
         if let Some(element) = &input.element {
             let element = match Self::of(element) {
                 // Suggestions are declared on the collection and name its
@@ -92,6 +97,13 @@ impl Values {
             Self::Files
         } else {
             Self::Text
+        }
+    }
+    /// What the static rules of a script complete.
+    fn fallback(&self) -> &Self {
+        match self {
+            Self::Dynamic(fixed) => fixed,
+            values => values,
         }
     }
     fn global(value: GlobalValue) -> Self {
@@ -629,6 +641,8 @@ fn posix_short(nodes: &[Node], globals: &[GlobalFlag], options: ParseOptions) ->
 }
 
 fn posix_values(values: &Values, bash: bool) -> String {
+    // The static rules run only after the program declined to answer.
+    let values = values.fallback();
     if let Values::Collection {
         element,
         delimiter,
@@ -665,9 +679,8 @@ fn posix_values(values: &Values, bash: bool) -> String {
         Values::Files => script.push_str(if bash {
             "      compopt -o filenames 2>/dev/null\n      COMPREPLY=(); while IFS= read -r token; do COMPREPLY+=(\"$prefix$token\"); done < <(compgen -f -- \"$value_cur\")\n"
         } else { "      _files; return\n" }),
-        // The program already declined to answer for a dynamic value.
-        Values::Text | Values::Dynamic => return if bash { "      COMPREPLY=(); return\n" } else { "      return 1\n" }.into(),
-        Values::Collection { .. } => unreachable!(),
+        Values::Text => return if bash { "      COMPREPLY=(); return\n" } else { "      return 1\n" }.into(),
+        Values::Collection { .. } | Values::Dynamic(_) => unreachable!(),
     }
     if bash {
         script.push_str(BASH_DISCARD);
@@ -810,7 +823,7 @@ fn posix(
             } else {
                 format!("(( pos == {} ))", positional.index)
             };
-            let action = match &positional.values {
+            let action = match positional.values.fallback() {
                 Values::Collection { .. } => {
                     let _ = writeln!(
                         script,
@@ -821,7 +834,7 @@ fn posix(
                     script.push_str("    fi\n");
                     continue;
                 }
-                Values::Text | Values::Dynamic => continue,
+                Values::Text | Values::Dynamic(_) => continue,
                 Values::Files => "files=1".to_owned(),
                 Values::Choices(choices) => format!("extra+=({})", words(choices)),
             };
@@ -952,15 +965,20 @@ end
     )
 }
 fn fish_collection_action(values: &Values, function: &str) -> String {
-    let Values::Collection {
-        element,
-        delimiter,
-        keyed,
-    } = values
-    else {
-        unreachable!()
+    fish_quote(&format!("({})", fish_collection_call(values, function)))
+}
+/// The helper call that completes one word of these values. A plain value is
+/// a collection of one element.
+fn fish_collection_call(values: &Values, function: &str) -> String {
+    let (element, delimiter, keyed) = match values {
+        Values::Collection {
+            element,
+            delimiter,
+            keyed,
+        } => (element.as_ref(), delimiter.as_deref(), *keyed),
+        values => (values, None, false),
     };
-    let (kind, choices) = match element.as_ref() {
+    let (kind, choices) = match element {
         Values::Files => ("files", String::new()),
         Values::Choices(choices) => (
             "choices",
@@ -971,11 +989,20 @@ fn fish_collection_action(values: &Values, function: &str) -> String {
         ),
         _ => ("text", String::new()),
     };
-    fish_quote(&format!(
-        "({function}_collection {} {} {kind}{choices})",
-        fish_quote(delimiter.as_deref().unwrap_or("")),
-        u8::from(*keyed)
-    ))
+    format!(
+        "{function}_collection {} {} {kind}{choices}",
+        fish_quote(delimiter.unwrap_or("")),
+        u8::from(keyed)
+    )
+}
+/// Ask the program, and complete the static values when it does not answer.
+fn fish_dynamic_action(fixed: &Values, function: &str) -> String {
+    let fallback = match fixed {
+        Values::Text | Values::Dynamic(_) => String::new(),
+        Values::Collection { element, .. } if **element == Values::Text => String::new(),
+        values => format!("; or {}", fish_collection_call(values, function)),
+    };
+    fish_quote(&format!("({function}_dynamic{fallback})"))
 }
 
 fn fish(
@@ -1134,7 +1161,9 @@ fn fish(
                 values @ Values::Collection { .. } => {
                     format!("-f -a {}", fish_collection_action(&values, function))
                 }
-                Values::Dynamic => format!("-f -a '({function}_dynamic)'"),
+                Values::Dynamic(fixed) => {
+                    format!("-f -a {}", fish_dynamic_action(&fixed, function))
+                }
                 _ => continue,
             };
             let _ = writeln!(
@@ -1150,7 +1179,9 @@ fn fish(
                     fish_collection_action(&positional.values, function)
                 ),
                 Values::Text => continue,
-                Values::Dynamic => format!("-f -a '({function}_dynamic)'"),
+                Values::Dynamic(fixed) => {
+                    format!("-f -a {}", fish_dynamic_action(fixed, function))
+                }
                 Values::Files => "-F".to_owned(),
                 Values::Choices(choices) => format!("-f -a {}", fish_words(choices)),
             };
@@ -1213,7 +1244,9 @@ fn fish_values(values: &Values, function: &str, arity: ValueArity) -> String {
             fish_collection_action(values, function)
         ),
         Values::Text => exclusive.into(),
-        Values::Dynamic => format!("{exclusive} -a '({function}_dynamic)'"),
+        Values::Dynamic(fixed) => {
+            format!("{exclusive} -a {}", fish_dynamic_action(fixed, function))
+        }
         Values::Files => if arity == ValueArity::Optional {
             " -F"
         } else {
@@ -1255,7 +1288,7 @@ fn ps_short(nodes: &[Node], globals: &[GlobalFlag], options: ParseOptions) -> St
 }
 
 fn ps_values(values: &Values) -> String {
-    match values {
+    match values.fallback() {
         Values::Collection {
             element,
             delimiter,
@@ -1280,7 +1313,7 @@ fn ps_values(values: &Values) -> String {
             ps_words(choices)
         ),
         Values::Files => "& $completeFiles $valueCur $prefix; return".into(),
-        Values::Text | Values::Dynamic => "& $noResults $wordToComplete; return".into(),
+        Values::Text | Values::Dynamic(_) => "& $noResults $wordToComplete; return".into(),
     }
 }
 
@@ -1386,9 +1419,11 @@ fn powershell(
     script.push_str("      default { if ($token -notlike '-?*') { $pos++ } }\n    }\n    $previous = $token\n  }\n");
     if program.has_dynamic_completion() {
         // Exit code 0 makes the program's answer final, even when it is empty.
+        // The closure holds its own `$Error`, so a failed call is taken off
+        // the session's list.
         let _ = write!(
             script,
-            "  $unquote = {{\n    param($text)\n    if ($text.Length -ge 2 -and $text[0] -eq \"'\" -and $text[-1] -eq \"'\") {{ return $text.Substring(1, $text.Length - 2).Replace(\"''\", \"'\") }}\n    if ($text.Length -ge 2 -and $text[0] -eq '\"' -and $text[-1] -eq '\"') {{ return $text.Substring(1, $text.Length - 2).Replace('`\"', '\"').Replace('\"\"', '\"') }}\n    $text\n  }}\n  $dynamicArgs = [System.Collections.Generic.List[string]]::new()\n  $dynamicArgs.Add('__complete'); $dynamicArgs.Add('--')\n  foreach ($token in $tokens) {{ $dynamicArgs.Add((& $unquote $token)) }}\n  $dynamicArgs.Add((& $unquote $wordToComplete))\n  $dynamic = @(); $answered = $false; $lastExit = $global:LASTEXITCODE\n  try {{ $dynamic = @(& {} @dynamicArgs 2>$null); $answered = $LASTEXITCODE -eq 0 }} catch {{ $Error.RemoveAt(0) }} finally {{ $global:LASTEXITCODE = $lastExit }}\n  if ($answered) {{\n    $dynamic = @($dynamic | Where-Object {{ $_ }})\n    if ($dynamic.Count) {{\n      foreach ($candidate in $dynamic) {{\n        $text = if ($candidate -match '[\\s''\"`$(){{}};&|<>@#]') {{ \"'\" + $candidate.Replace(\"'\", \"''\") + \"'\" }} else {{ $candidate }}\n        [System.Management.Automation.CompletionResult]::new($text, $candidate, 'ParameterValue', $candidate)\n      }}\n    }} else {{ & $noResults $wordToComplete }}\n    return\n  }}\n",
+            "  $unquote = {{\n    param($text)\n    if ($text.Length -ge 2 -and $text[0] -eq \"'\" -and $text[-1] -eq \"'\") {{ return $text.Substring(1, $text.Length - 2).Replace(\"''\", \"'\") }}\n    if ($text.Length -ge 2 -and $text[0] -eq '\"' -and $text[-1] -eq '\"') {{ return $text.Substring(1, $text.Length - 2).Replace('`\"', '\"').Replace('\"\"', '\"') }}\n    $text\n  }}\n  $dynamicArgs = [System.Collections.Generic.List[string]]::new()\n  $dynamicArgs.Add('__complete'); $dynamicArgs.Add('--')\n  foreach ($token in $tokens) {{ $dynamicArgs.Add((& $unquote $token)) }}\n  $dynamicArgs.Add((& $unquote $wordToComplete))\n  $dynamic = @(); $answered = $false; $lastExit = $global:LASTEXITCODE\n  try {{ $dynamic = @(& {} @dynamicArgs 2>$null); $answered = $LASTEXITCODE -eq 0 }} catch {{ $global:Error.RemoveAt(0) }} finally {{ $global:LASTEXITCODE = $lastExit }}\n  if ($answered) {{\n    $dynamic = @($dynamic | Where-Object {{ $_ }})\n    if ($dynamic.Count) {{\n      foreach ($candidate in $dynamic) {{\n        $text = if ($candidate -match '[\\s''\"`$(){{}};&|<>@#]') {{ \"'\" + $candidate.Replace(\"'\", \"''\") + \"'\" }} else {{ $candidate }}\n        [System.Management.Automation.CompletionResult]::new($text, $candidate, 'ParameterValue', $candidate)\n      }}\n    }} else {{ & $noResults $wordToComplete }}\n    return\n  }}\n",
             ps_quote(&program.name)
         );
     }
@@ -1410,12 +1445,12 @@ fn powershell(
     script.push_str("      default {}\n    }\n  }\n  $extra = @(); $files = $false\n  if ($literal -or -not $wordToComplete.StartsWith('-')) {\n");
     for node in nodes {
         for positional in node.positionals() {
-            let action = match &positional.values {
+            let action = match positional.values.fallback() {
                 Values::Collection { .. } => format!(
                     "$valueCur = $wordToComplete; $prefix = ''; {}",
                     ps_values(&positional.values)
                 ),
-                Values::Text | Values::Dynamic => continue,
+                Values::Text | Values::Dynamic(_) => continue,
                 Values::Files => "$files = $true".to_owned(),
                 Values::Choices(choices) => format!("$extra += @({})", ps_words(choices)),
             };

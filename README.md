@@ -728,7 +728,9 @@ preceding words, and the shell's environment. Generated scripts call
 `repo __complete -- <words>` while the user types, so the program must be on
 `PATH`. The request runs no action, middleware, prompt, stdin read, or
 configuration discovery. Exit status 1 tells the script to use its static
-completions, which also happens when the program is missing.
+completions, which also happens when the program is missing. An input with a
+completer then offers what it declares beside it: its choices, its
+`.suggestions(...)`, or file names for a path.
 
 Scripts contain this call only when a program declares a completer or a
 constraint that excludes inputs. With such constraints, `--create` no longer

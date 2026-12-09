@@ -1805,3 +1805,127 @@ fn later_values_of_a_variadic_flag_keep_their_earlier_elements() {
         }
     }
 }
+
+/// Inputs that declare both a completer and values a script can hold.
+fn fallback_app() -> fujo::Cli {
+    use fujo::arg;
+    let dynamic = || fixed(&["dynamic"]);
+    cli("fallbackdemo").completions().command(
+        command("push")
+            .flag(
+                flag::string("branch")
+                    .suggestions(["main", "next"])
+                    .complete(dynamic()),
+            )
+            .flag(flag::enumeration("speed", ["fast", "slow"]).complete(dynamic()))
+            .flag(flag::path("file").complete(dynamic()))
+            .arg(
+                arg::string("remote")
+                    .suggestions(["origin", "upstream"])
+                    .complete(dynamic()),
+            ),
+    )
+}
+
+#[test]
+fn scripts_keep_static_values_beside_a_completer() {
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        let script = generate(fallback_app().schema(), shell);
+        assert!(script.contains("__complete"), "{shell:?}");
+        for value in ["main", "next", "fast", "slow", "origin", "upstream"] {
+            assert!(script.contains(value), "{shell:?}: {value}");
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "shell-tests")]
+fn static_values_answer_when_the_program_does_not() {
+    let app = fallback_app();
+    let cases: &[&[&str]] = &[
+        &["fallbackdemo", "push", "--branch", "ma"],
+        &["fallbackdemo", "push", "--branch=ne"],
+        &["fallbackdemo", "push", "--speed", "sl"],
+        &["fallbackdemo", "push", "--file", "in"],
+        &["fallbackdemo", "push", "or"],
+        &["fallbackdemo", "push", "--branch", "main", "up"],
+    ];
+    let expected = [
+        "main",
+        "--branch=next",
+        "slow",
+        "input.txt",
+        "origin",
+        "upstream",
+    ];
+    // The words that do not parse make the program answer status 1.
+    let declined: &[&[&str]] = &[
+        &["fallbackdemo", "push", "--bogus", "--branch", "ma"],
+        &["fallbackdemo", "push", "--bogus", "--branch=ne"],
+        &["fallbackdemo", "push", "--bogus", "--speed", "sl"],
+        &["fallbackdemo", "push", "--bogus", "--file", "in"],
+        &["fallbackdemo", "push", "--bogus", "or"],
+        &["fallbackdemo", "push", "--bogus", "--branch", "main", "up"],
+    ];
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        // No program is installed, so every request fails.
+        let missing = completion_results(&app, shell, cases);
+        let dir = workspace();
+        install(&app, dir.path(), declined);
+        let refused = script_results_in(dir.path(), shell, declined, generate(app.schema(), shell));
+        for (results, cases) in [(missing, cases), (refused, declined)] {
+            for ((case, actual), expected) in cases.iter().zip(results).zip(expected) {
+                assert_eq!(actual, [expected], "{shell:?} {case:?}");
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "shell-tests")]
+fn an_answer_from_the_program_is_final_even_when_empty() {
+    let app = fallback_app();
+    let cases: &[&[&str]] = &[
+        &["fallbackdemo", "push", "--branch", "dy"],
+        &["fallbackdemo", "push", "--branch", "ma"],
+        &["fallbackdemo", "push", "--branch=ne"],
+        &["fallbackdemo", "push", "--speed", "sl"],
+        &["fallbackdemo", "push", "--file", "in"],
+        &["fallbackdemo", "push", "or"],
+    ];
+    let expected = ["dynamic", "", "", "", "", ""];
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        let dir = workspace();
+        install(&app, dir.path(), cases);
+        let results = script_results_in(dir.path(), shell, cases, generate(app.schema(), shell));
+        let missed = dir.path().join("bin/fallbackdemo.missed");
+        assert_eq!(
+            std::fs::read_to_string(missed).unwrap_or_default(),
+            "",
+            "{shell:?} sent requests the cases do not explain"
+        );
+        for ((case, actual), expected) in cases.iter().zip(results).zip(expected) {
+            if expected.is_empty() {
+                assert!(
+                    actual.is_empty()
+                        || (shell == Shell::PowerShell
+                            && actual == [case.last().unwrap().to_string()]),
+                    "{shell:?} {case:?}: {actual:?}"
+                );
+            } else {
+                assert_eq!(actual, [expected], "{shell:?} {case:?}");
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "shell-tests")]
+fn powershell_leaves_no_error_behind_when_the_program_is_missing() {
+    let script = generate(fallback_app().schema(), Shell::PowerShell);
+    let probe = format!(
+        "{script}\n$Error.Clear(); $t='fallbackdemo push or'; [System.Management.Automation.CommandCompletion]::CompleteInput($t,$t.Length,$null).CompletionMatches | ForEach-Object CompletionText; \"errors=$($Error.Count)\"\n"
+    );
+    let output = run_powershell_in(workspace().path(), &probe);
+    assert_eq!(output.replace('\r', ""), "origin\nerrors=0\n");
+}

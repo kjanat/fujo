@@ -207,6 +207,8 @@ impl<T, P, S> Input<T, P, S> {
     ///
     /// The callback runs through the reserved `__complete` command. No action,
     /// middleware, prompt, stdin read, or config discovery takes place.
+    /// Scripts offer the input's choices, suggestions, or paths instead when
+    /// the program is missing or does not answer.
     pub fn complete(
         mut self,
         complete: impl Fn(&CompletionRequest<'_>) -> Result<Vec<String>> + Send + Sync + 'static,
