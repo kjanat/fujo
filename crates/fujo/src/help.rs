@@ -479,13 +479,19 @@ pub fn command_help(
             options.width,
         );
     }
-    let shown = |input: &crate::schema::InputRef| {
-        input.surface == crate::schema::Surface::Arg
-            || command
-                .flags
-                .iter()
-                .find(|flag| flag.name == input.name)
-                .is_none_or(|flag| options.show_advanced || !flag.advanced)
+    // A rule is listed when each of its inputs can be given on the command
+    // line and, for a flag, is not left to `--help=all`.
+    let shown = |input: &crate::schema::InputRef| match input.surface {
+        crate::schema::Surface::Arg => command
+            .args
+            .iter()
+            .find(|arg| arg.name == input.name)
+            .is_none_or(InputSchema::accepts_argv),
+        crate::schema::Surface::Flag => command
+            .flags
+            .iter()
+            .find(|flag| flag.name == input.name)
+            .is_none_or(|flag| flag.accepts_argv() && (options.show_advanced || !flag.advanced)),
     };
     let constraints: Vec<_> = command
         .constraints

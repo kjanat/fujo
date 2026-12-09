@@ -2043,3 +2043,42 @@ fn the_command_header_shows_the_version_on_default_command_help() {
     let help = plain.execute(["--help"], headed()).stdout;
     assert!(help.starts_with("tool\n\nBuild things\n"), "{help}");
 }
+
+#[test]
+fn help_omits_constraints_on_inputs_without_a_command_line_form() {
+    let file = flag::path("file");
+    let body = flag::string("body").stdin_with(StdinBinding::stdin_only());
+    let note = arg::string("note")
+        .optional()
+        .stdin_with(StdinBinding::stdin_only());
+    let title = arg::string("title").optional();
+    let build = || {
+        Command::new("add")
+            .flag(file.clone())
+            .flag(body.clone())
+            .arg(title.clone())
+            .constrain(Constraint::at_most_one((&file, &body)))
+            .constrain(Constraint::conflicts(&file, &title))
+    };
+    let help = run(build(), &["--help"]).stdout;
+    assert!(
+        help.contains("Constraints:\n  --file conflicts with <title>\n\n"),
+        "{help}"
+    );
+    assert!(!help.contains("body"), "{help}");
+    // The parser has no such spelling, and the rule still holds.
+    assert_eq!(code(&run(build(), &["--body", "x"])), "UNKNOWN_FLAG");
+    let mut options = RunOptions::default();
+    options.resolve.stdin = Some("piped".into());
+    let result = noop(build()).execute(["--file", "a"], options);
+    assert_eq!(code(&result), "CONFLICTING_FLAGS");
+    // A stdin-only argument has no slot to name either.
+    let positional = Command::new("add")
+        .flag(file.clone())
+        .arg(note.clone())
+        .constrain(Constraint::conflicts(&file, &note));
+    let help = run(positional, &["--help"]).stdout;
+    assert!(help.contains("--file"), "{help}");
+    assert!(!help.contains("note"), "{help}");
+    assert!(!help.contains("Constraints:"), "{help}");
+}

@@ -128,7 +128,9 @@ Fujo also differs in behavior:
 
 - The parser does not record argv boundaries. `ctx.parse` reports each flag's
   occurrences with their spelling, position, and negation.
-- A help topic lists the arguments of its group as well as the flags.
+- A help topic lists the arguments of its group as well as the flags. Help
+  leaves out a constraint that names a stdin-only input, which has no spelling
+  to show.
 - Help keeps Fujo's layout. Groups, topics, details, and constraints appear as
   sections of that layout, so text differs from DreamCLI's.
 - A missing required input reports `Required --name is missing`. The suggestion
