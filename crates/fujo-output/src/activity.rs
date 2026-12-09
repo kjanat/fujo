@@ -603,14 +603,12 @@ mod tests {
                 .text()
                 .contains("\r\x1b[1A\x1b[Jnote\n\x1b[?7lfirst [")
         );
-        // The first to finish leaves the other in place.
+        // The first to finish leaves the other in place, still on one row.
         first.update(2);
         first.done("first done");
-        assert!(
-            buffer
-                .text()
-                .ends_with("\r\x1b[1A\x1b[J✓ first done\nsecond [==========          ]  50% 2/4")
-        );
+        assert!(buffer.text().ends_with(
+            "\r\x1b[1A\x1b[J✓ first done\n\x1b[?7lsecond [==========          ]  50% 2/4\x1b[?7h"
+        ));
         second.fail("second failed");
         assert!(buffer.text().ends_with("\r\x1b[2K✗ second failed\n"));
         assert_eq!(
@@ -733,5 +731,77 @@ mod tests {
         let spinner = out.spinner("work");
         assert!(format!("{spinner:?}").starts_with("Spinner { output: Output {"));
         assert!(format!("{:?}", out.progress("items", 2)).contains("total: 2"));
+    }
+
+    /// The rows a terminal of this width shows after the text is written.
+    fn screen(text: &str, columns: usize) -> Vec<String> {
+        let mut rows = vec![vec![]];
+        let (mut row, mut column, mut wrap) = (0, 0, true);
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\r' => column = 0,
+                '\n' => (row, column) = (row + 1, 0),
+                '\x1b' => {
+                    assert_eq!(chars.next(), Some('['));
+                    let mut sequence = String::new();
+                    while !sequence.ends_with(|c: char| c.is_ascii_alphabetic()) {
+                        sequence.push(chars.next().unwrap());
+                    }
+                    match sequence.as_str() {
+                        "2K" => rows[row].clear(),
+                        "J" => {
+                            rows[row].truncate(column);
+                            rows.truncate(row + 1);
+                        }
+                        "?7l" => wrap = false,
+                        "?7h" => wrap = true,
+                        up => row -= up.strip_suffix('A').unwrap().parse::<usize>().unwrap(),
+                    }
+                }
+                c => {
+                    if column == columns && wrap {
+                        (row, column) = (row + 1, 0);
+                    } else if column == columns {
+                        column -= 1;
+                    }
+                    if rows.len() <= row {
+                        rows.resize(row + 1, vec![]);
+                    }
+                    if rows[row].len() <= column {
+                        rows[row].resize(column + 1, ' ');
+                    }
+                    rows[row][column] = c;
+                    column += 1;
+                }
+            }
+            if rows.len() <= row {
+                rows.resize(row + 1, vec![]);
+            }
+        }
+        rows.iter().map(|row| row.iter().collect()).collect()
+    }
+
+    #[test]
+    fn a_lone_concurrent_activity_wider_than_the_terminal_keeps_to_one_row() {
+        let buffer = Buffer::default();
+        let out = Output::with_writers(std::io::sink(), buffer.clone(), sized(24));
+        let options = ActivityOptions::concurrent();
+        let first = out.progress_with("first", 1, options);
+        let mut second = out.progress_with("x".repeat(100), 4, options);
+        first.done("first done");
+        // One activity is left in the block, and it is wider than 80 columns.
+        let wide = format!("{} [                    ]   0% 0/4", "x".repeat(100));
+        assert!(
+            buffer.text().ends_with(&format!("\x1b[?7l{wide}\x1b[?7h")),
+            "{:?}",
+            buffer.text()
+        );
+        second.update(2);
+        second.done("second done");
+        assert_eq!(
+            screen(&buffer.text(), 80),
+            ["✓ first done", "✓ second done", ""]
+        );
     }
 }

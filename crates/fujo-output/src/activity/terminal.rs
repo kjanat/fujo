@@ -120,15 +120,21 @@ impl State {
             return;
         }
         self.clear_activity();
-        if let [line] = &frame[..] {
-            self.emit(line, true, false);
-        } else {
-            // Wrapping is off so that each activity occupies one terminal row.
+        if self
+            .activities
+            .active
+            .last()
+            .is_some_and(|line| line.concurrent)
+        {
+            // Wrapping is off so that each activity occupies one terminal row,
+            // also when one activity is left in the block.
             self.emit(
                 &format!("\x1b[?7l{}\x1b[?7h", frame.join("\n")),
                 true,
                 false,
             );
+        } else {
+            self.emit(&frame[0], true, false);
         }
         self.activities.drawn = frame.len();
     }
