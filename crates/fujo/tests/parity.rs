@@ -1977,3 +1977,34 @@ fn help_renders_constraints_at_any_width() {
         "{help}"
     );
 }
+
+#[test]
+fn help_marks_the_spellings_that_take_a_separate_boolean_value() {
+    let enabled = flag::boolean("enabled")
+        .alias("e")
+        .alias("on")
+        .negatable()
+        .separate_value();
+    let build = || {
+        Command::new("set")
+            .flag(enabled.clone())
+            .arg(arg::string("rest").optional())
+    };
+    let help = run(build(), &["--help"]).stdout;
+    assert!(
+        help.contains("  -e, --on [true|false], --enabled [true|false], --no-enabled\n"),
+        "{help}"
+    );
+    // The hint follows what the parser takes: every positive long spelling.
+    let read = |argv: &[&str]| {
+        let resolved = run(build(), argv).resolved.unwrap();
+        (
+            resolved.get(&enabled).unwrap(),
+            resolved.args.contains_key("rest"),
+        )
+    };
+    assert_eq!(read(&["--on", "false"]), (false, false));
+    assert_eq!(read(&["--enabled", "false"]), (false, false));
+    assert_eq!(read(&["-e", "false"]), (true, true));
+    assert_eq!(read(&["--no-enabled", "false"]), (false, true));
+}

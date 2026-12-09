@@ -353,20 +353,25 @@ fn flag_rows(spellings: &Spellings, flags: &[&InputSchema], options: &HelpOption
                 .aliases
                 .iter()
                 .filter(|a| !a.hidden)
-                .map(|a| crate::parse::spelling(&spell(&a.name, false)))
-                .chain(std::iter::once(crate::parse::spelling(&canonical)))
+                .map(|a| (spell(&a.name, false), false))
+                .chain(std::iter::once((canonical, false)))
                 .chain(
                     flag.negated_name
                         .as_deref()
-                        .map(|name| crate::parse::spelling(&spell(name, true))),
+                        .map(|name| (spell(name, true), true)),
                 )
-                .map(|name| {
+                .map(|(name, negated)| {
+                    let name = crate::parse::spelling(&name);
+                    let long = name.starts_with("--");
                     if flag.value_arity == crate::schema::ValueArity::Optional {
-                        let separator = if name.starts_with("--") { "=" } else { "" };
+                        let separator = if long { "=" } else { "" };
                         format!(
                             "{name}[{separator}<{}>]",
                             flag.value_hint.as_deref().unwrap_or("value")
                         )
+                    } else if flag.separate_value && long && !negated {
+                        // Only a positive long spelling takes the next word.
+                        format!("{name} [true|false]")
                     } else {
                         name
                     }
@@ -379,8 +384,6 @@ fn flag_rows(spellings: &Spellings, flags: &[&InputSchema], options: &HelpOption
                     flag.value_hint.as_deref().unwrap_or("value"),
                     if flag.variadic { "..." } else { "" }
                 )
-            } else if flag.separate_value {
-                " [true|false]".to_owned()
             } else {
                 String::new()
             };
