@@ -7,6 +7,7 @@
 //! stdin read runs.
 use crate::Cli;
 use crate::cli::Args;
+use crate::cli::ProgramSchema;
 use crate::command::CommandSchema;
 use crate::parse::ParseOptions;
 use crate::parse::{self};
@@ -56,13 +57,29 @@ struct Position<'a> {
     after_separator: bool,
     /// The flag whose value the cursor word would be.
     pending: Option<&'a InputSchema>,
-    /// Whether the pending flag has taken no value yet.
-    first: bool,
+    /// The pending flag's word and the values it has taken, when it was
+    /// written in the long form of a variadic flag. Any other pending flag
+    /// takes one value.
+    run: Vec<OsString>,
     /// Flags typed so far and whether they are switched on.
     active: BTreeMap<String, bool>,
 }
 fn shaped(token: &str) -> bool {
     token.starts_with('-') && token != "-"
+}
+impl Position<'_> {
+    /// Whether the parser would give `value` to the pending flag.
+    fn takes(&self, value: &str) -> bool {
+        let Some(flag) = self.pending else {
+            return true;
+        };
+        if self.run.is_empty() {
+            return value != "--" && (!shaped(value) || flag.allow_hyphen_values);
+        }
+        let mut argv = self.run.clone();
+        argv.push(value.into());
+        parse::following_values(&argv, 0, &self.lookup) == self.run.len()
+    }
 }
 /// The flag a token spells and the value written in the same token.
 fn match_flag<'a, 't>(
@@ -130,7 +147,7 @@ impl Cli {
         if mode == Some(Mode::BlockedFlags) {
             let blocked = self.invocation_for(words, options).ok().flatten().and_then(
                 |(schema, tokens, _)| {
-                    let position = position(&schema, &tokens, None, options)?;
+                    let position = position(self.schema(), &schema, &tokens, None, options)?;
                     Some(blocked(&position).into_iter().collect())
                 },
             );
@@ -185,7 +202,8 @@ impl Cli {
             Ok(None) => return Reply::fallback(),
             Ok(Some(found)) => found,
         };
-        let Some(position) = position(&schema, &tokens, Some(cursor), options) else {
+        let Some(position) = position(self.schema(), &schema, &tokens, Some(cursor), options)
+        else {
             return Reply::fallback();
         };
         // Which command's children are offered beside a first positional.
@@ -233,15 +251,6 @@ impl Cli {
                 commands = children();
             }
             entry.copied()
-        };
-        let accepts = |value: &str| {
-            position.pending.is_none_or(|flag| {
-                !shaped(value)
-                    || flag.allow_hyphen_values
-                    || (flag.variadic
-                        && position.first
-                        && match_flag(value, &position.lookup).is_none())
-            })
         };
         let clean = |value: &str| !value.is_empty() && !value.chars().any(char::is_control);
         let Some((input, completer)) = target.and_then(|input| Some((input, input.completer()?)))
@@ -302,7 +311,7 @@ impl Cli {
             commands
                 .into_iter()
                 .chain(values)
-                .filter(|value| clean(value) && value.starts_with(prefix) && accepts(value))
+                .filter(|value| clean(value) && value.starts_with(prefix) && position.takes(value))
                 .filter(|value| seen.insert(value.clone()))
                 .map(|value| match mode {
                     Mode::ValueOnly => value,
@@ -315,6 +324,7 @@ impl Cli {
 /// Walk the words before the cursor. `None` means they do not parse, so the
 /// static script should answer.
 fn position<'a>(
+    program: &ProgramSchema,
     schema: &'a CommandSchema,
     tokens: &[String],
     cursor: Option<&str>,
@@ -333,10 +343,15 @@ fn position<'a>(
         positional: 0,
         after_separator: false,
         pending: None,
-        first: false,
+        run: vec![],
         active: BTreeMap::new(),
         lookup,
     };
+    let builtins: Vec<&str> = program
+        .global_flags()
+        .into_iter()
+        .flat_map(|flag| std::iter::once(flag.long).chain(flag.short))
+        .collect();
     let mut index = 0;
     while let Some(token) = tokens.get(index) {
         if !position.after_separator && token == "--" {
@@ -360,7 +375,8 @@ fn position<'a>(
         let name = token
             .split_once('=')
             .map_or(token.as_str(), |(name, _)| name);
-        if ["--help", "-h", "--version", "--explain", "--completions"].contains(&name) {
+        // A built-in the program released is a flag the command may declare.
+        if builtins.contains(&name) {
             index += 1;
             continue;
         }
@@ -384,20 +400,20 @@ fn position<'a>(
         let separate = (!flag.expects_value() && taken == 1).then(|| tokens[index + 1].as_str());
         record(&mut position.active, flag, negated, inline.or(separate));
         let last = index + taken + 1 == tokens.len();
+        // Only the long form of a variadic flag takes more than one value.
+        let run = flag.variadic && token.starts_with("--");
         let awaits_value = flag.value_arity == crate::schema::ValueArity::Required
-            && (flag.variadic || (inline.is_none() && taken == 0));
+            && (run || (inline.is_none() && taken == 0));
         if !negated && last && awaits_value {
             position.pending = Some(flag);
-            position.first = inline.is_none() && taken == 0;
+            if run {
+                position.run = raw[index..].to_vec();
+            }
         }
         index += 1 + taken;
     }
     // A pending flag only claims a cursor word it could take as a value.
-    if let (Some(flag), Some(cursor)) = (position.pending, cursor)
-        && shaped(cursor)
-        && !flag.allow_hyphen_values
-        && !(flag.variadic && position.first && match_flag(cursor, &position.lookup).is_none())
-    {
+    if cursor.is_some_and(|cursor| !position.takes(cursor)) {
         position.pending = None;
     }
     Some(position)

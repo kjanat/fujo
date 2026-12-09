@@ -1519,3 +1519,167 @@ fn scripts_follow_variadic_flags_and_separate_boolean_values() {
         }
     }
 }
+
+fn fixed(
+    values: &'static [&'static str],
+) -> impl Fn(&fujo::schema::CompletionRequest<'_>) -> fujo::Result<Vec<String>> + Clone {
+    move |_| Ok(list(values))
+}
+
+#[test]
+fn the_short_form_of_a_variadic_flag_takes_one_completed_value() {
+    use fujo::{arg, value};
+    let include = flag::array("include", value::string())
+        .alias("i")
+        .variadic()
+        .complete(fixed(&["src", "tests"]));
+    let profile = arg::string("profile").complete(fixed(&["debug", "release"]));
+    let app = cli("demo")
+        .completions()
+        .command(command("build").flag(include).arg(profile));
+    let paths = (0, list(&["src", "tests"]));
+    let profiles = (0, list(&["debug", "release"]));
+    // The long form keeps taking values, as the parser does.
+    assert_eq!(ask(&app, &[], &["build", "--include", ""]), paths);
+    assert_eq!(ask(&app, &[], &["build", "--include", "src", ""]), paths);
+    assert_eq!(ask(&app, &[], &["build", "--include=src", ""]), paths);
+    // The short form takes one value, so the next word is the argument.
+    assert_eq!(ask(&app, &[], &["build", "-i", ""]), paths);
+    assert_eq!(ask(&app, &[], &["build", "-i", "src", ""]), profiles);
+    assert_eq!(ask(&app, &[], &["build", "-isrc", ""]), profiles);
+    // A dash-prefixed word is never the short form's value.
+    assert_eq!(ask(&app, &[], &["build", "-i", "--x"]), (1, vec![]));
+}
+
+#[test]
+fn a_declared_flag_with_a_released_builtin_spelling_keeps_its_arity() {
+    use fujo::arg;
+    let topic = || arg::string("topic").complete(fixed(&["main", "manual"]));
+    let topics = (0, list(&["main", "manual"]));
+    let app = cli("demo")
+        .builtins(fujo::Builtins::none())
+        .completions()
+        .command(
+            command("run")
+                .flag(flag::string("help").alias("h"))
+                .flag(flag::string("version"))
+                .flag(flag::string("explain"))
+                .arg(topic()),
+        );
+    // Each flag takes the next word, which leaves the argument to complete.
+    for flag in ["--help", "-h", "--version", "--explain"] {
+        assert_eq!(
+            ask(&app, &[], &["run", flag, "topic", "ma"]),
+            topics,
+            "{flag}"
+        );
+        assert_eq!(
+            ask(&app, &[], &["run", flag, "topic", "x", ""]),
+            (1, vec![]),
+            "{flag}"
+        );
+    }
+    assert_eq!(ask(&app, &[], &["run", "--help=topic", "ma"]), topics);
+    // Built-ins the program keeps are still skipped without a value.
+    let app = cli("demo")
+        .version("1.0.0")
+        .version_alias('v')
+        .builtins(fujo::Builtins {
+            explain: true,
+            ..Default::default()
+        })
+        .completions()
+        .command(command("run").arg(topic()));
+    for flag in ["--help", "-h", "--help=all", "--version", "-v", "--explain"] {
+        assert_eq!(ask(&app, &[], &["run", flag, "ma"]), topics, "{flag}");
+    }
+    // A spelling nothing owns does not parse, so the script answers.
+    let app = cli("demo")
+        .builtins(fujo::Builtins::none())
+        .completions()
+        .command(command("run").arg(topic()));
+    for flag in ["--help", "-h", "--version", "--explain"] {
+        assert_eq!(ask(&app, &[], &["run", flag, "ma"]), (1, vec![]), "{flag}");
+    }
+}
+
+#[test]
+fn a_variadic_flag_claims_a_dash_prefixed_word_only_as_its_first_value() {
+    use fujo::value;
+    let candidates = &["--", "--quiet", "--unknown", "-", "plain"];
+    let items = flag::array("items", value::string())
+        .variadic()
+        .allow_hyphen_values()
+        .complete(fixed(candidates));
+    let list_flag = flag::array("list", value::string())
+        .variadic()
+        .complete(fixed(candidates));
+    let token = flag::string("token")
+        .allow_hyphen_values()
+        .complete(fixed(candidates));
+    let label = flag::string("label").complete(fixed(candidates));
+    let app = cli("demo").completions().command(
+        command("take")
+            .flag(items)
+            .flag(list_flag)
+            .flag(token)
+            .flag(label)
+            .flag(flag::boolean("verbose").alias("v")),
+    );
+    let ask = |words: &[&str]| ask(&app, &[], &[&["take"], words].concat());
+    let dashed = (0, list(&["--quiet", "--unknown", "-", "plain"]));
+    let fallback = (1, vec![]);
+    // A candidate is kept only where the parser would take it as a value.
+    assert_eq!(ask(&["--items", ""]), dashed);
+    assert_eq!(ask(&["--items", "first", "-"]), (0, list(&["-"])));
+    assert_eq!(ask(&["--items=first", "-"]), (0, list(&["-"])));
+    assert_eq!(ask(&["--token", ""]), dashed);
+    assert_eq!(ask(&["--label", ""]), (0, list(&["-", "plain"])));
+    assert_eq!(
+        ask(&["--items=--"]),
+        (
+            0,
+            list(&["--items=--", "--items=--quiet", "--items=--unknown"])
+        )
+    );
+    // Only a first value may start with a dash, so the script completes the
+    // flag name after one. A standalone `--` is always the separator.
+    assert_eq!(ask(&["--items", "--un"]), (0, list(&["--unknown"])));
+    for words in [
+        &["--items", "first", "--un"][..],
+        &["--items=first", "--un"],
+        &["--items", "first", "-v"],
+        &["--items", "--"],
+        &["--token", "--"],
+    ] {
+        assert_eq!(ask(words), fallback, "{words:?}");
+    }
+    // Without the option a first value still may, unless it spells a flag.
+    assert_eq!(ask(&["--list", "--un"]), (0, list(&["--unknown"])));
+    for words in [
+        &["--list", "-v"][..],
+        &["--list", "--"],
+        &["--list", "first", "--un"],
+    ] {
+        assert_eq!(ask(words), fallback, "{words:?}");
+    }
+}
+
+#[test]
+fn a_lone_dash_is_a_value_prefix_only_where_a_value_is_due() {
+    let values = &["-", "main"];
+    let app = cli("demo").completions().command(
+        command("push")
+            .flag(flag::string("branch").complete(fixed(values)))
+            .arg(fujo::arg::string("remote").complete(fixed(values))),
+    );
+    // Where an argument could go, the dash starts a flag name.
+    assert_eq!(ask(&app, &[], &["push", "-"]), (1, vec![]));
+    // A flag waiting for its value takes the dash, and so does an argument
+    // after the separator.
+    assert_eq!(
+        ask(&app, &[], &["push", "--branch", "-"]),
+        (0, list(&["-"]))
+    );
+    assert_eq!(ask(&app, &[], &["push", "--", "-"]), (0, list(&["-"])));
+}
