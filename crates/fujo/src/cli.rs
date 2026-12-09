@@ -884,12 +884,14 @@ impl Cli {
             }
         }
         let explain = self.schema.builtins.explain && args.strip("--explain");
+        // Help ignores a malformed `--config`. A topic is only known after
+        // routing, so the error waits until then.
+        let mut config_error = None;
         let config = if self.config.is_some() {
-            match extract_config(&mut args, self.schema.no_config_flag) {
-                Ok(config) => config,
-                Err(_) if scope.is_some() => ConfigArgs::default(),
-                Err(error) => return Err(error),
-            }
+            extract_config(&mut args, self.schema.no_config_flag).unwrap_or_else(|error| {
+                config_error = Some(error);
+                ConfigArgs::default()
+            })
         } else {
             ConfigArgs::default()
         };
@@ -910,7 +912,7 @@ impl Cli {
             });
         }
         if scope.is_none()
-            && let Some(error) = mode_error
+            && let Some(error) = config_error.or(mode_error)
         {
             return Err(error);
         }

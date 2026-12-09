@@ -2598,3 +2598,42 @@ fn a_version_alias_cannot_take_an_enabled_built_in_short_flag() {
     assert!(unversioned.validate().is_ok());
     assert!(unversioned.schema().validate().is_ok());
 }
+
+#[test]
+fn a_named_help_topic_is_shown_despite_a_config_flag_without_a_path() {
+    let since = flag::string("since").group("Range");
+    let app = Cli::new("app").config(ConfigSettings::new("app")).command(
+        Command::new("log")
+            .flag(since)
+            .help_topic("range", "Range")
+            .action(|_| Ok(())),
+    );
+    let run = |argv: &[&str]| app.execute(argv.iter().copied(), RunOptions::default());
+    for argv in [
+        &["log", "--help=range", "--config"][..],
+        &["log", "--config", "--help=range"],
+        &["log", "--help", "--config"],
+    ] {
+        let result = run(argv);
+        assert!(result.success(), "{argv:?} {:?}", result.error);
+        assert!(
+            result.stdout.contains("--since"),
+            "{argv:?} {}",
+            result.stdout
+        );
+    }
+    assert!(matches!(
+        app.inspect(["log", "--help=range", "--config"], RunOptions::default()),
+        Inspection::CommandHelp { scope: HelpScope::Topic { name, .. }, .. } if name == "range"
+    ));
+    // Without recognised help the config error stands.
+    for argv in [
+        &["log", "--config"][..],
+        &["log", "--help=bogus", "--config"],
+        &["nope", "--config"],
+    ] {
+        let result = run(argv);
+        assert_eq!(code(&result), "MISSING_VALUE", "{argv:?}");
+        assert_eq!(result.error.unwrap().message, "--config requires a path");
+    }
+}
