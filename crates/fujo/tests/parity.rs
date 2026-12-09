@@ -1902,3 +1902,47 @@ fn short_help_keeps_an_enabled_show_advanced_setting() {
     let help = nested.execute(["check", "--help"], options(advanced()));
     assert!(shown(&help.stdout), "{}", help.stdout);
 }
+
+#[test]
+fn help_never_spells_a_flag_like_an_enabled_builtin() {
+    let raw = flag::boolean("raw").alias("JSON").describe("Raw output");
+    let build = || {
+        Command::new("app")
+            .flag(raw.clone())
+            .flag(flag::boolean("Quiet").describe("Fewer lines"))
+            .flag(flag::boolean("noConfig").describe("Ignore settings"))
+            .flag(flag::boolean("dryRun").alias("skipWrites"))
+    };
+    let kebab = || HelpOptions::default().flag_spelling(FlagSpelling::Kebab);
+    let app = noop(build()).config(ConfigSettings::new("app").no_config_flag());
+    let options = RunOptions {
+        help: kebab(),
+        ..Default::default()
+    };
+    // `--json`, `--quiet`, and `--no-config` belong to the CLI, so the flags
+    // keep the spellings that reach them.
+    for help in [
+        app.execute(["--help"], options).stdout,
+        app.execute(["--help"], RunOptions::default()).stdout,
+    ] {
+        assert!(help.contains("  --JSON, --raw  "), "{help}");
+        assert!(help.contains("  --Quiet  "), "{help}");
+        assert!(help.contains("  --noConfig  "), "{help}");
+        assert!(!help.contains("  --json, "), "{help}");
+    }
+    let help = app.execute(["--help"], RunOptions::default()).stdout;
+    assert!(help.contains("  --skipWrites, --dry-run  "), "{help}");
+    let read = |argv: [&str; 1]| {
+        let result = app.execute(argv, RunOptions::default());
+        result.resolved.unwrap().get(&raw).unwrap()
+    };
+    assert!(read(["--JSON"]));
+    assert!(!read(["--json"]));
+    // A built-in that is off leaves the kebab spelling to the flag.
+    let free = noop(build()).builtins(fujo::Builtins::none());
+    let text = fujo::help::command_help(build().schema(), "app", &kebab(), Some(free.schema()));
+    assert!(text.contains("  --json, --raw  "), "{text}");
+    assert!(text.contains("  --quiet  "), "{text}");
+    assert!(text.contains("  --no-config  "), "{text}");
+    assert!(text.contains("  --skip-writes, --dry-run  "), "{text}");
+}

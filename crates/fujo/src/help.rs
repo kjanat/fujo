@@ -6,6 +6,7 @@ use crate::typed::ActionInfo;
 use crate::typed::StageInfo;
 use fujo_core::command::ProgramSchema;
 use fujo_output::visible_width;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -281,37 +282,72 @@ fn ordered_flags<'a>(command: &'a CommandSchema, options: &HelpOptions) -> Vec<&
     }
     flags
 }
-fn flag_rows(command: &CommandSchema, flags: &[&InputSchema], options: &HelpOptions) -> Vec<Row> {
-    let lookup = crate::parse::flag_lookup(
-        &command.flags,
-        crate::parse::ParseOptions {
-            case_parity: options.case_parity,
-        },
-    );
-    // The kebab form of a spelling, when the parser reads it as this flag.
-    let kebab = |flag: &InputSchema, name: &str, negated: bool| -> Option<String> {
+/// The spellings that reach a command's flags: those its parser reads, less
+/// the ones the CLI takes first.
+struct Spellings<'a> {
+    lookup: BTreeMap<String, (&'a InputSchema, bool)>,
+    /// The long built-in flags of the CLI, without their dashes.
+    builtins: Vec<&'static str>,
+}
+impl<'a> Spellings<'a> {
+    fn of(
+        command: &'a CommandSchema,
+        program: Option<&ProgramSchema>,
+        options: &HelpOptions,
+    ) -> Self {
+        Self {
+            lookup: crate::parse::flag_lookup(
+                &command.flags,
+                crate::parse::ParseOptions {
+                    case_parity: options.case_parity,
+                },
+            ),
+            builtins: program.map_or(vec![], |program| {
+                program
+                    .global_flags()
+                    .iter()
+                    .map(|flag| flag.long.trim_start_matches('-'))
+                    .collect()
+            }),
+        }
+    }
+    /// The kebab form of a spelling, when it reaches this flag.
+    fn kebab(&self, flag: &InputSchema, name: &str, negated: bool) -> Option<String> {
         if name.contains('-') {
             return None;
         }
         let kebab = crate::parse::kebab_case(name);
         (kebab != name
-            && lookup
+            && !self.builtins.contains(&kebab.as_str())
+            && self
+                .lookup
                 .get(&kebab)
                 .is_some_and(|(target, n)| target.name == flag.name && *n == negated))
         .then_some(kebab)
-    };
+    }
+    /// The flag name in kebab-case, when that spelling reaches the flag.
+    fn canonical(&self, flag: &InputSchema) -> String {
+        let canonical = crate::parse::canonical_flag_name_with(&self.lookup, flag);
+        if canonical != flag.name && self.builtins.contains(&canonical.as_str()) {
+            flag.name.clone()
+        } else {
+            canonical
+        }
+    }
+}
+fn flag_rows(spellings: &Spellings, flags: &[&InputSchema], options: &HelpOptions) -> Vec<Row> {
     flags
         .iter()
         .map(|flag| {
             let spell = |name: &str, negated: bool| match options.flag_spelling {
-                Some(FlagSpelling::Kebab) => {
-                    kebab(flag, name, negated).unwrap_or_else(|| name.to_owned())
-                }
+                Some(FlagSpelling::Kebab) => spellings
+                    .kebab(flag, name, negated)
+                    .unwrap_or_else(|| name.to_owned()),
                 _ => name.to_owned(),
             };
             let canonical = match options.flag_spelling {
                 Some(FlagSpelling::Declared) => flag.name.clone(),
-                _ => crate::parse::canonical_flag_name_with(&lookup, flag),
+                _ => spellings.canonical(flag),
             };
             let names = flag
                 .aliases
@@ -429,11 +465,12 @@ pub fn command_help(
         );
     }
     let flags = ordered_flags(command, options);
+    let spellings = Spellings::of(command, program, options);
     for (group, members) in groups(&flags, &command.flags, program, options) {
         entries(
             &mut text,
             &group.map_or("Options".to_owned(), |group| format!("{group} options")),
-            flag_rows(command, &members, options),
+            flag_rows(&spellings, &members, options),
             options.width,
         );
     }
@@ -568,7 +605,7 @@ pub fn topic_help(
     entries(
         &mut text,
         &format!("{group} options"),
-        flag_rows(command, &flags, &options),
+        flag_rows(&Spellings::of(command, program, &options), &flags, &options),
         options.width,
     );
     format!(
