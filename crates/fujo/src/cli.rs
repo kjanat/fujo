@@ -588,6 +588,34 @@ impl Cli {
         }
         flags
     }
+    /// Mark the dash-prefixed tokens that are values of a hyphen-value flag.
+    ///
+    /// Commands may declare one flag name differently, so each flag is read
+    /// as the command the invocation routes to declares it. Where routing
+    /// fails, only the CLI-wide flags apply.
+    pub(crate) fn owned_operands(&self, argv: &[OsString], options: ParseOptions) -> Vec<bool> {
+        let all = self.all_flags();
+        if !all.iter().any(|flag| flag.allow_hyphen_values) {
+            return vec![false; argv.len()];
+        }
+        // Routing only needs to know which words are values. Reading every
+        // declaration at once is enough for that, and keeps a value such as
+        // `--config` out of the config flag's hands.
+        let mut probe = Args {
+            tokens: argv.to_vec(),
+            owned: parse::hyphen_operands(argv, &all, options),
+        };
+        if self.schema.builtins.help && probe.tokens.first().is_some_and(|s| s == "help") {
+            probe.remove(0);
+        }
+        if self.config.is_some() {
+            let _ = extract_config(&mut probe, self.schema.no_config_flag);
+        }
+        match self.invocation(&probe, options) {
+            Ok(Some(invocation)) => parse::hyphen_operands(argv, &invocation.schema.flags, options),
+            _ => parse::hyphen_operands(argv, &self.schema.flags, options),
+        }
+    }
     /// Apply the CLI's defaults and the plugins, strip the output modes, and
     /// open the output channel.
     fn open(
@@ -614,7 +642,7 @@ impl Cli {
                 break;
             }
         }
-        let owned = parse::hyphen_operands(&argv, &self.all_flags(), options.parse);
+        let owned = self.owned_operands(&argv, options.parse);
         let mut args = Args {
             tokens: argv,
             owned,

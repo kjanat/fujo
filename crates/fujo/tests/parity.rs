@@ -2401,3 +2401,157 @@ fn a_secret_prompt_marks_its_input_sensitive() {
     assert_eq!(resolved.json()["flags"]["token"], "[redacted]");
     assert!(!format!("{resolved:?}").contains("s3cret"));
 }
+
+// --- Review fixes: dispatch
+
+#[test]
+fn a_hyphen_value_is_owned_in_the_scope_of_the_routed_command() {
+    // Sibling commands declare one name differently, in either order.
+    let build = |hyphen_first: bool| {
+        let raw = flag::string("raw").allow_hyphen_values();
+        let key = raw.clone();
+        let search = Command::new("search").flag(raw).action(move |ctx| {
+            ctx.out.log(ctx.get(&key)?.unwrap_or_default());
+            Ok(())
+        });
+        let show = Command::new("show")
+            .flag(flag::boolean("raw"))
+            .action(|ctx| {
+                ctx.out.log("shown");
+                Ok(())
+            });
+        let app = Cli::new("app").version("1.0.0");
+        if hyphen_first {
+            app.command(search).command(show)
+        } else {
+            app.command(show).command(search)
+        }
+    };
+    for hyphen_first in [true, false] {
+        let app = build(hyphen_first);
+        let run = |argv: &[&str]| app.execute(argv.iter().copied(), RunOptions::default());
+        for value in ["--help", "--json", "--version", "-q", "-h"] {
+            let result = run(&["search", "--raw", value]);
+            assert_eq!(
+                result.stdout,
+                format!("{value}\n"),
+                "{hyphen_first} {value} {:?}",
+                result.error
+            );
+        }
+        let help = run(&["show", "--raw", "--help"]);
+        assert!(
+            help.stdout.contains("Usage: app show"),
+            "{hyphen_first} {} {:?}",
+            help.stdout,
+            help.error
+        );
+        assert_eq!(run(&["show", "--raw", "--version"]).stdout, "1.0.0\n");
+        let json = run(&["show", "--raw", "--json"]);
+        assert_eq!(
+            (json.stdout.as_str(), json.stderr.as_str()),
+            ("", "shown\n"),
+            "{hyphen_first} {:?}",
+            json.error
+        );
+        // The flag may precede the command it belongs to.
+        assert_eq!(run(&["--raw", "--help", "search"]).stdout, "--help\n");
+    }
+}
+
+#[test]
+fn hyphen_value_ownership_follows_inheritance_defaults_and_failed_routes() {
+    let token = flag::string("token").alias("t").allow_hyphen_values();
+    let run = || {
+        let key = token.clone();
+        Command::new("run")
+            .alias("r")
+            .flag(token.clone())
+            .action(move |ctx| {
+                ctx.out.log(ctx.get(&key)?.unwrap_or_default());
+                Ok(())
+            })
+    };
+    let inspect = |app: &Cli, argv: &[&str]| -> String {
+        match app.inspect(argv.iter().copied(), RunOptions::default()) {
+            Inspection::Match(found) => format!(
+                "{} {}",
+                found.path.join("/"),
+                found.resolved.get(&token).unwrap().unwrap_or_default()
+            ),
+            Inspection::RootVersion { .. } => "version".into(),
+            Inspection::CommandHelp { path, .. } => format!("help {}", path.join("/")),
+            Inspection::DispatchError { error } | Inspection::CommandError { error, .. } => {
+                error.code
+            }
+            other => format!("{other:?}"),
+        }
+    };
+    // A propagated flag owns its value in the leaf that inherits it.
+    let app = Cli::new("demo").version("1").command(
+        Command::new("parent")
+            .flag(token.clone().propagate())
+            .command(Command::new("middle").command(Command::new("inherited").action(|_| Ok(())))),
+    );
+    assert_eq!(
+        inspect(&app, &["parent", "middle", "-t", "--version", "inherited"]),
+        "parent/middle/inherited --version"
+    );
+    // A named route's value is not the default command's option, and the
+    // default's flags do not apply where routing fails.
+    let app = Cli::new("demo")
+        .version("1")
+        .default(
+            Command::new("fallback")
+                .flag(flag::string("mode"))
+                .action(|_| Ok(())),
+        )
+        .command(run())
+        .command(Command::new("group").command(Command::new("child").action(|_| Ok(()))));
+    assert_eq!(inspect(&app, &["--token", "--mode", "run"]), "run --mode");
+    assert_eq!(inspect(&app, &["run", "-t", "--json"]), "run --json");
+    assert_eq!(
+        inspect(&app, &["group", "unknown", "-t", "--version"]),
+        "version"
+    );
+    let app = Cli::new("demo").version("1").default(run());
+    assert_eq!(inspect(&app, &["-t", "--quiet", "--version"]), "version");
+    assert_eq!(inspect(&app, &["-t", "--version"]), " --version");
+    // The `help` word and a real config path do not hide the route.
+    let app = Cli::new("demo")
+        .version("1")
+        .config(ConfigSettings::new("demo"))
+        .command(run());
+    assert_eq!(
+        inspect(&app, &["help", "r", "--token", "--version"]),
+        "help run"
+    );
+    assert_eq!(inspect(&app, &["--token", "r", "--version"]), "version");
+    for (argv, value) in [
+        (
+            &[
+                "--config",
+                "config.json",
+                "--token",
+                "--config=operand",
+                "r",
+            ][..],
+            "--config=operand\n",
+        ),
+        (
+            &["--token", "--config", "--config", "config.json", "r"],
+            "--config\n",
+        ),
+    ] {
+        let host = Host {
+            files: BTreeMap::from([
+                ("config.json".into(), "{}".into()),
+                ("/project/config.json".into(), "{}".into()),
+            ]),
+            ..Host::default()
+        };
+        let result = app.run_with(argv.iter().copied(), RunOptions::default(), &host);
+        assert_eq!(result.stdout, value, "{argv:?} {:?}", result.error);
+        assert_eq!(host.read.lock().unwrap().len(), 1, "{argv:?}");
+    }
+}
