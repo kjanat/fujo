@@ -158,6 +158,9 @@ Fujo also differs in behavior:
   argument after `--`.
 - Dynamic completers are Rust closures that run in the program. Scripts reach
   them through `<program> __complete`, so the program must be on `PATH`.
+- An indexed env family whose templates or count can name one variable, such
+  as `M{index}1` and `M1{index}`, is a schema error. DreamCLI rejects only
+  identical templates.
 
 ## Optional integrations
 

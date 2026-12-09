@@ -207,3 +207,51 @@ fn a_hyphen_value_is_owned_when_a_sibling_declares_the_flag_plainly() {
         }
     }
 }
+
+#[test]
+fn indexed_env_templates_that_can_name_one_variable_are_schema_errors() {
+    use fujo::schema::IndexedEnv;
+    let check = |family: IndexedEnv| {
+        let run = if family.value.is_some() {
+            command("run")
+                .flag(fujo::flag::array("items", fujo::value::string()).env_indexed(family))
+        } else {
+            command("run")
+                .flag(fujo::flag::custom("items", |raw: fujo::Value| Ok(raw)).env_indexed(family))
+        };
+        cli("demo").command(run.action(|_| Ok(()))).validate()
+    };
+    let records = |x: &str, y: &str| IndexedEnv::records("ITEM_COUNT", [("x", x), ("y", y)]);
+    let clash = "Indexed env binding 'fields.y' can name the same variable as 'fields.x'";
+    // One entry: `M{index}1` and `M1{index}` are both M11 at index 1, two
+    // entries: A10 is x of entry 10 and y of entry 0, and repeated
+    // placeholders: 11 is x of entry 1 and y of entry 1.
+    for (x, y) in [
+        ("M{index}1", "M1{index}"),
+        ("A{index}", "A1{index}"),
+        ("{index}{index}", "1{index}"),
+    ] {
+        let error = check(records(x, y)).unwrap_err();
+        assert_eq!(
+            (error.code.as_str(), error.message.as_str()),
+            ("INVALID_SCHEMA", clash),
+            "{x} {y}"
+        );
+    }
+    // The count variable is entry 1 of the value template.
+    let error = check(IndexedEnv::values("N1", "N{index}")).unwrap_err();
+    assert_eq!(
+        error.message,
+        "Indexed env binding 'value' can name the same variable as 'count'"
+    );
+    // Distinct names stay valid; an index never has a leading zero.
+    for (x, y) in [
+        ("KEY_{index}", "VALUE_{index}"),
+        ("A{index}", "A0{index}"),
+        ("X{index}_", "X{index}"),
+        ("A_{index}", "A{index}_"),
+    ] {
+        check(records(x, y)).unwrap();
+    }
+    check(IndexedEnv::values("N_COUNT", "N_{index}")).unwrap();
+}

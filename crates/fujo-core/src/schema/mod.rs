@@ -276,7 +276,8 @@ const ENV_INDEX_PLACEHOLDER: &str = "{index}";
 ///
 /// The count variable decides whether the environment supplied a value and
 /// how many entries it owns. `{index}` in a template stands for the zero-based
-/// entry index.
+/// entry index. Validation rejects a family in which the count or two member
+/// templates can name the same variable.
 ///
 /// ```
 /// use fujo_core::schema::IndexedEnv;
@@ -385,8 +386,108 @@ impl IndexedEnv {
                 ));
             }
         }
+        // Distinct templates may still expand to one variable, such as
+        // `M{index}1` and `M1{index}` at index 1, or the count variable.
+        let parts: Vec<(String, &str)> = std::iter::once(("count".to_owned(), self.count.as_str()))
+            .chain(self.members().map(|(field, template)| {
+                let part = field.map_or("value".to_owned(), |field| format!("fields.{field}"));
+                (part, template)
+            }))
+            .collect();
+        for (i, (part, template)) in parts.iter().enumerate() {
+            if let Some((other, _)) = parts[..i]
+                .iter()
+                .find(|(_, earlier)| templates_meet(earlier, template))
+            {
+                return Err(fault(
+                    part,
+                    &format!("can name the same variable as '{other}'"),
+                ));
+            }
+        }
         Ok(())
     }
+}
+
+/// Whether two names, each with or without `{index}`, expand to one variable
+/// for some indices below [`MAX_INDEXED_ENV_COUNT`].
+///
+/// For each pair of index lengths the two expansions line up character by
+/// character, so a match is a set of equalities between index digits and
+/// literal characters. Union-find decides whether digits satisfy them all.
+fn templates_meet(left: &str, right: &str) -> bool {
+    let digits = (MAX_INDEXED_ENV_COUNT - 1).to_string().len();
+    // Each character is a literal, or digit `k` of the index (`base + k`).
+    #[derive(Clone, Copy)]
+    enum Slot {
+        Literal(char),
+        Digit(usize),
+    }
+    let expand = |template: &str, length: usize, base: usize| -> Vec<Slot> {
+        let mut slots = vec![];
+        for (n, piece) in template.split(ENV_INDEX_PLACEHOLDER).enumerate() {
+            if n > 0 {
+                slots.extend((0..length).map(|k| Slot::Digit(base + k)));
+            }
+            slots.extend(piece.chars().map(Slot::Literal));
+        }
+        slots
+    };
+    let lengths = |template: &str| {
+        if template.contains(ENV_INDEX_PLACEHOLDER) {
+            1..=digits
+        } else {
+            0..=0
+        }
+    };
+    for a in lengths(left) {
+        for b in lengths(right) {
+            let (x, y) = (expand(left, a, 0), expand(right, b, a));
+            if x.len() != y.len() {
+                continue;
+            }
+            // Digit classes, each with the literal it must equal, if any.
+            let mut parent: Vec<usize> = (0..a + b).collect();
+            let mut fixed: Vec<Option<char>> = vec![None; a + b];
+            fn root(parent: &mut [usize], mut n: usize) -> usize {
+                while parent[n] != n {
+                    parent[n] = parent[parent[n]];
+                    n = parent[n];
+                }
+                n
+            }
+            fn fix(parent: &mut [usize], fixed: &mut [Option<char>], n: usize, c: char) -> bool {
+                let r = root(parent, n);
+                c.is_ascii_digit() && *fixed[r].get_or_insert(c) == c
+            }
+            let consistent = x.iter().zip(&y).all(|(&l, &r)| match (l, r) {
+                (Slot::Literal(l), Slot::Literal(r)) => l == r,
+                (Slot::Literal(c), Slot::Digit(n)) | (Slot::Digit(n), Slot::Literal(c)) => {
+                    fix(&mut parent, &mut fixed, n, c)
+                }
+                (Slot::Digit(l), Slot::Digit(r)) => {
+                    let (l, r) = (root(&mut parent, l), root(&mut parent, r));
+                    if l != r {
+                        parent[l] = r;
+                        if let Some(c) = fixed[l] {
+                            return fix(&mut parent, &mut fixed, r, c);
+                        }
+                    }
+                    true
+                }
+            });
+            // A longer index has no leading zero.
+            let leading = [(a, 0), (b, a)];
+            if consistent
+                && leading.iter().all(|&(length, first)| {
+                    length < 2 || fixed[root(&mut parent, first)] != Some('0')
+                })
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Turn a name into an environment-variable identifier.

@@ -92,7 +92,8 @@ configuration, prompts, and defaults still apply.
 `IndexedEnv::values` reads a counted family as one list: `MIRROR_COUNT=2`,
 `MIRROR_0`, and `MIRROR_1`. `IndexedEnv::records` reads one variable per field
 into a custom input. An unset count supplies nothing. A count of `0` supplies
-an empty list. A malformed count or a missing member fails resolution.
+an empty list. A malformed count or a missing member fails resolution. A family
+whose count or member templates can name the same variable fails validation.
 
 ## Install
 
