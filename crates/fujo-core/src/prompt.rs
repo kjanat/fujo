@@ -33,7 +33,9 @@ pub enum PromptKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EmptyAnswer {
-    /// No answer: an input falls through to its default, a question yields `""`.
+    /// No answer, so the prompt's validator does not run. An input falls
+    /// through to its default. A question asked through a [`PromptSession`]
+    /// yields `""`.
     Skip,
     /// The empty string is the answer.
     Accept,
@@ -52,7 +54,8 @@ pub struct Prompt {
     /// Whether surrounding whitespace is removed from a text answer.
     pub trim: bool,
     /// Policy for an empty text answer. `Skip` for inputs and `Retry` for
-    /// passwords when unset.
+    /// passwords when unset. A [`PromptSession`] reads an unset policy on an
+    /// input prompt as `Accept`.
     pub empty: Option<EmptyAnswer>,
     /// Fewest choices a multiselect accepts.
     pub min: Option<usize>,
@@ -408,9 +411,13 @@ impl PromptSession {
     }
     /// Ask one question and return its answer as JSON.
     ///
+    /// An empty answer to an input prompt without a default is the empty
+    /// string. The prompt's validator checks it unless the policy is
+    /// [`EmptyAnswer::Skip`], and [`EmptyAnswer::Retry`] asks again.
+    ///
     /// Fails with `PROMPT_UNAVAILABLE` without an engine, `PROMPT_BUSY` while
     /// another question is active, `PROMPT_CANCELLED` (exit code 130) when the
-    /// user gives no answer, and `PROMPT_INVALID` (exit code 2) when an answer
+    /// engine returns no answer, and `PROMPT_INVALID` (exit code 2) when an answer
     /// is rejected and the engine stops asking, at the latest after
     /// [`MAX_PROMPT_ATTEMPTS`] rejected answers. The error is the same whether
     /// the engine or the prompt rejected the answer.
@@ -442,7 +449,12 @@ impl PromptSession {
         if question.kind == PromptKind::Input && question.empty.is_none() {
             question.empty = Some(EmptyAnswer::Accept);
         }
-        match present(engine.as_ref(), &question) {
+        // An explicit skip yields it too. Only the engine can give no answer.
+        let prepare = |answer| match question.prepare(answer) {
+            Prepared::Skip => Prepared::Value(Value::String(String::new())),
+            prepared => prepared,
+        };
+        match present_with(engine.as_ref(), &question, prepare) {
             Ok(Asked::Value(value)) => Ok(value),
             Ok(Asked::Unanswered) => Err(cancelled()),
             Ok(Asked::Invalid) => Err(invalid()),

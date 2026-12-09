@@ -2834,3 +2834,48 @@ fn an_interactive_secret_prompt_redacts_every_failure_of_its_input() {
     .unwrap();
     assert_eq!(chosen, declared);
 }
+
+#[test]
+fn a_question_with_an_explicit_skip_policy_yields_the_empty_string() {
+    let ask = |prompt: &Prompt, answer: Answer| {
+        PromptSession::new(Some(Arc::new(TestPrompter::new([answer])))).ask::<String>(prompt)
+    };
+    let skip = Prompt::input("Name").empty(EmptyAnswer::Skip);
+    assert_eq!(ask(&skip, "".into()).unwrap(), "");
+    assert_eq!(ask(&skip, "   ".into()).unwrap(), "");
+    assert_eq!(ask(&skip, " Ada ".into()).unwrap(), "Ada");
+    // A skipped answer is not an answer, so the validator never reads it.
+    let checked = skip.clone().validate(|text| {
+        if text.is_empty() {
+            Err(fujo::CliError::validation("EMPTY", "Enter a name"))
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(ask(&checked, "".into()).unwrap(), "");
+    assert_eq!(
+        ask(&checked.clone().empty(EmptyAnswer::Accept), "".into())
+            .unwrap_err()
+            .code,
+        "PROMPT_INVALID"
+    );
+    // An engine that gives no answer still cancels the question.
+    let error = ask(&skip, Answer::Skip).unwrap_err();
+    assert_eq!(
+        (error.code.as_str(), error.exit_code),
+        ("PROMPT_CANCELLED", 130)
+    );
+    let error = ask(&skip, Answer::Cancel).unwrap_err();
+    assert_eq!(
+        (error.code.as_str(), error.exit_code),
+        ("PROMPT_CANCELLED", 130)
+    );
+    // On an input the same policy falls through to the default.
+    let name = flag::string("name").prompt(skip).default("fallback".into());
+    let resolved = noop(Command::new("app").flag(name.clone()))
+        .execute([] as [&str; 0], prompted(["".into()]))
+        .resolved
+        .unwrap();
+    assert_eq!(resolved.get(&name).unwrap(), "fallback");
+    assert_eq!(resolved.sources.flags["name"].stage, Stage::Default);
+}

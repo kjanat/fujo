@@ -526,7 +526,9 @@ let login = Command::new("login").inputs(()).action(|ctx, (), ()| {
 
 Answers do not change resolved inputs or their sources. Without a terminal or
 an injected prompter, `ask` fails with `PROMPT_UNAVAILABLE`;
-`ctx.interactive()` reports whether a person can answer.
+`ctx.interactive()` reports whether a person can answer. A question has no
+input default to fall back to, so a blank answer to an input prompt is the empty
+string. `EmptyAnswer::Skip` returns it without running the prompt's validator.
 
 `.stdin()` reads piped input for a missing value or an explicit `-`. An explicit
 `-` keeps CLI precedence while recording stdin as the byte source. Fujo reads
