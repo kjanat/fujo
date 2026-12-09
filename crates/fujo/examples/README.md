@@ -225,7 +225,7 @@ REPO_BRANCHES="main dev" cargo run -p fujo --example repo -- __complete -- switc
 under Format, each with a help topic. `--raw` is advanced and appears only in
 `--help=all`. `--path` is variadic, `--decorate` takes a separate boolean value,
 and `--grep` accepts values that start with a dash. `--until` requires
-`--since`, and a check rejects a range that ends before it starts.
+`--since`, and a check rejects a range whose two ends name the same commit.
 
 `switch` completes branch names by calling the program: the completer reads
 `REPO_BRANCHES` or falls back to three fixed names. `--create` conflicts with
