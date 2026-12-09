@@ -138,6 +138,8 @@ impl Prompt {
             ..Self::input(message)
         }
     }
+    /// Mark the answer as a secret. The input the prompt is attached to
+    /// becomes sensitive, so its value is redacted in framework output.
     pub fn secret(mut self) -> Self {
         self.secret = true;
         self

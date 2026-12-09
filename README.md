@@ -491,8 +491,9 @@ answers. Scripted prompts retry until their answers run out, then fall back.
 Prompt defaults bypass the answer validator. Cancellation exits with code 130.
 
 `Prompt::password(...)` hides typed text, keeps the answer exactly as typed, and
-marks the input sensitive. A password prompt returned by `.interactive()` marks
-its input sensitive for that run. A custom `PromptEngine` receives password
+marks the input sensitive, and so does any prompt marked `.secret()`. A password
+or secret prompt returned by `.interactive()` marks its input sensitive for that
+run. A custom `PromptEngine` receives password
 prompts only when its `supports_hidden()` returns `true`. Otherwise the prompt
 fails with `PROMPT_UNSUPPORTED`. Text prompts trim answers unless `.trim(false)`.
 `.empty(EmptyAnswer::Accept)` keeps a blank answer and `EmptyAnswer::Retry`

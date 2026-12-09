@@ -2363,3 +2363,41 @@ fn a_required_input_suggestion_names_its_first_environment_variable() {
         .unwrap();
     assert_eq!(resolved.get(&token).unwrap(), "from-b");
 }
+
+#[test]
+fn a_secret_prompt_marks_its_input_sensitive() {
+    // Attached to the declaration.
+    let token = flag::string("token").prompt(Prompt::input("Token").secret());
+    assert!(token.schema().sensitive);
+    let app = Cli::new("app").default(Command::new("login").flag(token.clone()).action(|_| Ok(())));
+    let argv = [] as [&str; 0];
+    let resolved = app
+        .execute(argv, prompted(["s3cret".into()]))
+        .resolved
+        .unwrap();
+    assert_eq!(resolved.get(&token).unwrap().as_deref(), Some("s3cret"));
+    assert_eq!(resolved.json()["flags"]["token"], "[redacted]");
+    assert!(!format!("{resolved:?}").contains("s3cret"));
+
+    // Chosen for one run by the interactive callback.
+    let plain = flag::string("token");
+    assert!(!plain.schema().sensitive);
+    let app = Cli::new("app").default(
+        Command::new("login")
+            .flag(plain.clone())
+            .interactive(|_| {
+                Ok(BTreeMap::from([(
+                    "token".into(),
+                    Some(Prompt::input("Token").secret()),
+                )]))
+            })
+            .action(|_| Ok(())),
+    );
+    let resolved = app
+        .execute(argv, prompted(["s3cret".into()]))
+        .resolved
+        .unwrap();
+    assert_eq!(resolved.get(&plain).unwrap().as_deref(), Some("s3cret"));
+    assert_eq!(resolved.json()["flags"]["token"], "[redacted]");
+    assert!(!format!("{resolved:?}").contains("s3cret"));
+}

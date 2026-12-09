@@ -232,7 +232,8 @@ impl<T, P, S> Input<T, P, S> {
     pub fn prompt(mut self, prompt: Prompt) -> Self {
         let schema = self.schema_mut();
         // A hidden answer must not be echoed back through diagnostics either.
-        schema.declaration.sensitive |= prompt.kind == crate::prompt::PromptKind::Password;
+        schema.declaration.sensitive |=
+            prompt.kind == crate::prompt::PromptKind::Password || prompt.secret;
         schema.declaration.prompt = Some(prompt);
         self
     }

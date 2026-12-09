@@ -211,9 +211,9 @@ pub fn resolve(
         let chosen = interactive
             .get(&input.name)
             .filter(|_| input.surface == Surface::Flag);
-        // A password prompt chosen for this run makes the input sensitive, as
-        // `Input::prompt` does for one attached to the declaration.
-        let password = matches!(chosen, Some(Some(prompt)) if prompt.kind == PromptKind::Password);
+        // A password or secret prompt chosen for this run makes the input
+        // sensitive, as `Input::prompt` does for one attached to the declaration.
+        let password = matches!(chosen, Some(Some(prompt)) if prompt.kind == PromptKind::Password || prompt.secret);
         let values = if input.surface == Surface::Flag {
             &mut resolved.flags
         } else {
