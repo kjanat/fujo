@@ -3,7 +3,8 @@
 //! Generated shell scripts call `<program> __complete -- <words>` with the
 //! words of the command line, the last one being the word at the cursor. The
 //! reply is one candidate per line. Exit code 1 tells the script to fall back
-//! to its static candidates. A `--blocked-flags` request holds only the words
+//! to its static candidates; its lines then name flag spellings a constraint
+//! rules out, which the script leaves out. A `--blocked-flags` request holds only the words
 //! before the cursor. No action, stage, prompt, config discovery, or stdin
 //! read runs.
 use crate::Cli;
@@ -23,6 +24,8 @@ use std::ffi::OsString;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
     /// `0` when the candidates are final, `1` to fall back to static completion.
+    /// With `1`, the candidates are flag spellings that the static completion
+    /// leaves out because a constraint rules them out.
     pub exit_code: i32,
     pub candidates: Vec<String>,
 }
@@ -295,6 +298,33 @@ impl Cli {
                 || cursor.contains('=')
             {
                 return Reply::fallback();
+            }
+            // An empty word may be a value only the script knows, such as a
+            // choice or a path. The script completes it and leaves out these
+            // spellings of the ruled-out flags.
+            if cursor.is_empty() {
+                let mut seen = BTreeSet::new();
+                return Reply {
+                    exit_code: 1,
+                    candidates: schema
+                        .flags
+                        .iter()
+                        .filter(|flag| !flag.hidden && rules.contains(&flag.name))
+                        .flat_map(|flag| {
+                            std::iter::once(parse::spelling(&parse::canonical_flag_name_with(
+                                &position.lookup,
+                                flag,
+                            )))
+                            .chain(
+                                flag.aliases
+                                    .iter()
+                                    .filter(|alias| !alias.hidden)
+                                    .map(|alias| parse::spelling(&alias.name)),
+                            )
+                        })
+                        .filter(|spelling| clean(spelling) && seen.insert(spelling.clone()))
+                        .collect(),
+                };
             }
             let mut candidates = if position.positional == 0 {
                 children()

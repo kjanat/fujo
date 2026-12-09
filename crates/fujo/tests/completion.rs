@@ -2081,3 +2081,121 @@ fn a_long_run_of_variadic_values_filters_candidates_like_a_short_one() {
         assert_eq!(ask(&app, &[], &line), later, "{flag}");
     }
 }
+
+/// Conflicting flags in front of positionals that only the script completes.
+fn conflict_positionals_app() -> fujo::Cli {
+    use fujo::arg;
+    use fujo::command::Constraint;
+    let create = flag::boolean("create");
+    let detach = flag::boolean("detach").alias("d");
+    cli("pickdemo").completions().command(
+        command("pick")
+            .constrain(Constraint::conflicts(&create, &detach))
+            .flag(create)
+            .flag(detach)
+            .flag(flag::boolean("force"))
+            .arg(arg::enumeration("kind", ["alpha", "beta"]))
+            .arg(arg::path("file"))
+            .arg(
+                arg::string("remote")
+                    .suggestions(["origin", "upstream"])
+                    .variadic(),
+            ),
+    )
+}
+
+#[test]
+fn a_ruled_out_flag_leaves_the_static_values_of_an_empty_word() {
+    let app = conflict_positionals_app();
+    // The script completes the word and leaves out the spellings listed.
+    for words in [
+        &["pick", "--create", ""][..],
+        &["pick", "--create", "alpha", ""],
+        &["pick", "--create", "alpha", "x", ""],
+    ] {
+        assert_eq!(
+            ask(&app, &[], words),
+            (1, list(&["--detach", "-d"])),
+            "{words:?}"
+        );
+    }
+    // A flag-shaped word still gets the allowed flags from the program.
+    let (code, flags) = ask(&app, &[], &["pick", "--create", "-"]);
+    assert_eq!(code, 0);
+    assert!(flags.contains(&"--force".to_owned()), "{flags:?}");
+    assert!(!flags.contains(&"--detach".to_owned()), "{flags:?}");
+    // Without a rule in play the reply names nothing.
+    assert_eq!(ask(&app, &[], &["pick", ""]), (1, vec![]));
+}
+
+#[test]
+#[cfg(feature = "shell-tests")]
+fn every_shell_keeps_positional_values_beside_a_ruled_out_flag() {
+    let app = conflict_positionals_app();
+    let cases: &[&[&str]] = &[
+        &["pickdemo", "pick", "--create", ""],
+        &["pickdemo", "pick", "--create", "alpha", ""],
+        &["pickdemo", "pick", "--create", "alpha", "x", ""],
+        &["pickdemo", "pick", ""],
+    ];
+    let expected: [&[&str]; 4] = [
+        &["alpha", "beta"],
+        &["input.txt"],
+        &["origin", "upstream"],
+        &["alpha", "beta"],
+    ];
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        let dir = workspace();
+        install(&app, dir.path(), cases);
+        let script = generate(app.schema(), shell);
+        let results = if shell == Shell::Zsh {
+            // An empty word has several candidates, so read Zsh's listing.
+            let checker = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../scripts/check-completion-zsh.py");
+            let input = serde_json::to_string(&(script, cases, true)).unwrap();
+            let listings: Vec<String> = serde_json::from_str(&run_in(
+                dir.path(),
+                "python3",
+                &[checker.to_str().unwrap()],
+                &input,
+            ))
+            .unwrap();
+            listings
+                .iter()
+                .map(|listing| {
+                    listing
+                        .split_whitespace()
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        } else {
+            script_results_in(dir.path(), shell, cases, script)
+        };
+        let missed = dir.path().join("bin/pickdemo.missed");
+        assert_eq!(
+            std::fs::read_to_string(missed).unwrap_or_default(),
+            "",
+            "{shell:?} sent requests the cases do not explain"
+        );
+        for ((case, actual), expected) in cases.iter().zip(&results).zip(expected) {
+            // Zsh's listing wraps its entries in terminal sequences.
+            let has = |value: &str| {
+                actual
+                    .iter()
+                    .any(|word| word == value || (shell == Shell::Zsh && word.contains(value)))
+            };
+            for value in expected {
+                assert!(has(value), "{shell:?} {case:?}: {actual:?}");
+            }
+            if case.contains(&"--create") {
+                for flag in ["--detach", "-d"] {
+                    assert!(
+                        !has(flag) || (shell == Shell::Zsh && flag == "-d"),
+                        "{shell:?} {case:?}: {actual:?}"
+                    );
+                }
+            }
+        }
+    }
+}

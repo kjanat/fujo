@@ -876,6 +876,14 @@ fn posix(
         let _ = writeln!(script, "    {}) {matches} ;;", quote(&node.path));
     }
     script.push_str("  esac\n  fi\n");
+    if program.has_dynamic_completion() {
+        // A declined request lists the spellings of flags a constraint rules out.
+        script.push_str(if bash {
+            "  local -a kept=()\n  for token in \"${candidates[@]}\"; do\n    [[ $'\\n'$dynamic$'\\n' == *$'\\n'\"$token\"$'\\n'* ]] || kept+=(\"$token\")\n  done\n  candidates=(\"${kept[@]}\")\n"
+        } else {
+            "  if [[ -n $dynamic ]]; then\n    local -a kept=()\n    local spec blocked\n    for spec in \"${flags[@]}\"; do\n      for blocked in \"${(@f)dynamic}\"; do\n        blocked=${${blocked//\\\\/\\\\\\\\}//:/\\\\:}\n        [[ $spec == \"$blocked\" || $spec == \"$blocked\":* ]] && continue 2\n      done\n      kept+=(\"$spec\")\n    done\n    flags=(\"${kept[@]}\")\n  fi\n"
+        });
+    }
     if bash {
         script.push_str("  candidates+=(\"${extra[@]}\")\n  COMPREPLY=(); for token in \"${candidates[@]}\"; do [[ $token == \"$cur\"* ]] && COMPREPLY+=(\"$token\"); done\n  if (( files )); then\n    compopt -o filenames 2>/dev/null\n    while IFS= read -r token; do COMPREPLY+=(\"$token\"); done < <(compgen -f -- \"$cur\")\n  fi\n}\n");
         let _ = writeln!(script, "complete -F {function} -- {}", quote(&program.name));
@@ -1490,6 +1498,11 @@ fn powershell(
             ps_words(&node.candidates(globals, options))
         );
     }
-    script.push_str("    }\n  }\n  $candidates += $extra\n  $matches = @($candidates | Where-Object { $_.StartsWith($wordToComplete, [StringComparison]::OrdinalIgnoreCase) })\n  if ($matches.Count) {\n    $matches | ForEach-Object { if ($metadata.ContainsKey($_)) { $info = $metadata[$_]; [System.Management.Automation.CompletionResult]::new($_, $_, $info[1], $info[0]) } else { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) } }\n  } else { & $noResults $wordToComplete }\n  }.GetNewClosure())\n}\n");
+    script.push_str("    }\n  }\n");
+    if program.has_dynamic_completion() {
+        // A declined request lists the spellings of flags a constraint rules out.
+        script.push_str("  if (-not $answered -and $dynamic.Count) { $candidates = @($candidates | Where-Object { $dynamic -cnotcontains $_ }) }\n");
+    }
+    script.push_str("  $candidates += $extra\n  $matches = @($candidates | Where-Object { $_.StartsWith($wordToComplete, [StringComparison]::OrdinalIgnoreCase) })\n  if ($matches.Count) {\n    $matches | ForEach-Object { if ($metadata.ContainsKey($_)) { $info = $metadata[$_]; [System.Management.Automation.CompletionResult]::new($_, $_, $info[1], $info[0]) } else { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) } }\n  } else { & $noResults $wordToComplete }\n  }.GetNewClosure())\n}\n");
     script
 }

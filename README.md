@@ -747,7 +747,8 @@ completer then offers what it declares beside it: its choices, its
 
 Scripts contain this call only when a program declares a completer or a
 constraint that excludes inputs. With such constraints, `--create` no longer
-offers a conflicting `--detach`. `Cli::complete(...)` answers a request
+offers a conflicting `--detach`, and an argument still offers its own values
+beside the remaining flags. `Cli::complete(...)` answers a request
 in-process for tests, and `Cli::inspect` reports one as
 `Inspection::DynamicCompletion`.
 

@@ -156,6 +156,9 @@ Fujo also differs in behavior:
   flag names. It is not passed to the argument's completer as a value prefix.
   A flag that is waiting for its value still receives it, and so does an
   argument after `--`.
+- When a constraint rules out a flag, an empty word at an argument still
+  completes the argument's choices, suggestions, or paths. DreamCLI answers
+  such a word with the allowed flags alone.
 - Dynamic completers are Rust closures that run in the program. Scripts reach
   them through `<program> __complete`, so the program must be on `PATH`.
 - An indexed env family whose templates or count can name one variable, such
