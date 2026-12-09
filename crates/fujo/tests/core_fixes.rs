@@ -593,3 +593,46 @@ fn a_negated_short_spelling_takes_no_operand() {
     assert_eq!(result.stdout, "ran\n", "{:?}", result.error);
     assert_eq!(result.resolved.unwrap().get(&cache).unwrap(), Some(true));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_hyphen_value_path_flag_takes_a_non_unicode_operand_shaped_like_a_flag() {
+    use fujo::cli::Inspection;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let path = flag::path("path").alias("p").allow_hyphen_values();
+    let name = flag::string("name").allow_hyphen_values();
+    let plain = flag::path("plain");
+    let app = cli("app").default(
+        command("app")
+            .flag(path.clone())
+            .flag(name)
+            .flag(plain)
+            .action(|_| Ok(())),
+    );
+    let bytes = |text: &[u8]| OsString::from_vec(text.to_vec());
+    let inspect = |argv: &[&[u8]]| match app
+        .inspect_os(argv.iter().map(|word| bytes(word)), RunOptions::default())
+    {
+        Inspection::Match(found) => Ok(found.resolved.get(&path).unwrap()),
+        Inspection::CommandError { error, .. } | Inspection::DispatchError { error } => {
+            Err(error.code)
+        }
+        other => panic!("{other:?}"),
+    };
+    for operand in [&b"--\xff"[..], b"--na\xffme=value", b"-\xff"] {
+        let expected = Ok(Some(PathBuf::from(bytes(operand))));
+        assert_eq!(inspect(&[b"--path", operand]), expected, "{operand:?}");
+        assert_eq!(inspect(&[b"-p", operand]), expected, "{operand:?}");
+    }
+    // A flag name, a text value, and a flag without the option still need UTF-8.
+    for argv in [
+        &[&b"--\xff"[..]][..],
+        &[b"--na\xffme=value"],
+        &[b"--name", b"--\xff"],
+        &[b"--plain", b"--\xff"],
+        &[b"--path", b"x", b"--\xff"],
+    ] {
+        assert_eq!(inspect(argv), Err("INVALID_UTF8".into()), "{argv:?}");
+    }
+}

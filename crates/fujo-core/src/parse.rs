@@ -48,11 +48,14 @@ enum Token {
     Positional(OsString),
     Separator,
 }
-fn tokenize(argv: &[OsString]) -> Result<Vec<Token>> {
+/// `owned` marks the flag-shaped words that a hyphen-value flag takes as its
+/// value. They are never read as flags, so they need not spell one.
+fn tokenize(argv: &[OsString], owned: &[bool]) -> Result<Vec<Token>> {
     let mut past = false;
     argv.iter()
-        .map(|raw| {
-            Ok(if past {
+        .enumerate()
+        .map(|(index, raw)| {
+            Ok(if past || owned.get(index) == Some(&true) {
                 Token::Positional(raw.clone())
             } else if raw == "--" {
                 past = true;
@@ -394,6 +397,9 @@ pub fn hyphen_operands(
         return owned;
     }
     let lookup = flag_lookup(flags, options);
+    // The parser takes the next token for these flags only.
+    let hyphen_value =
+        |flag: &InputSchema| flag.allow_hyphen_values && flag.value_arity == ValueArity::Required;
     let mut index = 0;
     while let Some(raw) = argv.get(index) {
         if raw == "--" {
@@ -403,7 +409,7 @@ pub fn hyphen_operands(
             long.to_str()
                 .filter(|long| !long.contains('='))
                 .and_then(|name| lookup.get(name))
-                .is_some_and(|(flag, negated)| !negated && flag.allow_hyphen_values)
+                .is_some_and(|(flag, negated)| !negated && hyphen_value(flag))
         } else if flag_shaped(raw) {
             let chars = raw.to_str().unwrap_or("-");
             let mut takes = false;
@@ -411,7 +417,7 @@ pub fn hyphen_operands(
                 if let Some((flag, false)) = lookup.get(&c.to_string()).copied()
                     && flag.expects_value()
                 {
-                    takes = flag.allow_hyphen_values && offset + c.len_utf8() == chars.len() - 1;
+                    takes = hyphen_value(flag) && offset + c.len_utf8() == chars.len() - 1;
                     break;
                 }
             }
@@ -465,7 +471,7 @@ pub fn parse_os(
     argv: &[OsString],
     options: ParseOptions,
 ) -> Result<Parsed> {
-    let tokens = tokenize(argv)?;
+    let tokens = tokenize(argv, &hyphen_operands(argv, &schema.flags, options))?;
     let lookup = flag_lookup(&schema.flags, options);
     let mut parsed = Parsed::default();
     let mut positionals = vec![];
