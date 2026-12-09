@@ -405,11 +405,18 @@ pub fn hyphen_operands(
         if raw == "--" {
             break;
         }
+        // The first value of a variadic flag may be shaped like a flag. It is
+        // a value, so it takes nothing itself.
+        let mut value_follows = false;
         let takes_next = if let Some(long) = os_strip_prefix(raw, "--") {
-            long.to_str()
+            let flag = long
+                .to_str()
                 .filter(|long| !long.contains('='))
                 .and_then(|name| lookup.get(name))
-                .is_some_and(|(flag, negated)| !negated && hyphen_value(flag))
+                .and_then(|(flag, negated)| (!negated).then_some(*flag));
+            value_follows = flag.is_some_and(|flag| flag.variadic)
+                && following_values(argv, index, &lookup) > 0;
+            flag.is_some_and(hyphen_value)
         } else if flag_shaped(raw) {
             let chars = raw.to_str().unwrap_or("-");
             let mut takes = false;
@@ -430,6 +437,8 @@ pub fn hyphen_operands(
             && next != "--"
         {
             owned[index + 1] = flag_shaped(next);
+            index += 1;
+        } else if value_follows {
             index += 1;
         }
         index += 1;

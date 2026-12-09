@@ -2937,3 +2937,69 @@ fn a_required_input_suggestion_names_every_source_but_a_prompt() {
         "Provide --name <value>, pipe a value to stdin or pass --name -, set NAME, or add user.name to config"
     );
 }
+
+#[test]
+fn a_flag_shaped_variadic_value_does_not_take_the_word_after_it() {
+    use fujo::parse::hyphen_operands;
+    let items = flag::array("items", value::string()).variadic();
+    let path = flag::string("path").alias("p").allow_hyphen_values();
+    let verbose = flag::boolean("verbose");
+    let build = || {
+        Command::new("app")
+            .flag(items.clone())
+            .flag(path.clone())
+            .flag(verbose.clone())
+    };
+    let flags = [
+        items.clone().into_schema(),
+        path.clone().into_schema(),
+        verbose.clone().into_schema(),
+    ];
+    let owned = |argv: &[&str]| {
+        let argv: Vec<OsString> = argv.iter().map(OsString::from).collect();
+        hyphen_operands(&argv, &flags, ParseOptions::default())
+    };
+    let values = |argv: &[&str]| {
+        let result = run(build(), argv);
+        let resolved = result
+            .resolved
+            .unwrap_or_else(|| panic!("{argv:?} {:?}", result.error));
+        (
+            resolved.get(&items).unwrap(),
+            resolved.get(&path).unwrap(),
+            resolved.get(&verbose).unwrap(),
+        )
+    };
+    // `-zp` is the first value of `--items`, so its `p` takes nothing.
+    assert_eq!(owned(&["--items", "-zp", "--verbose"]), [false; 3]);
+    assert_eq!(
+        values(&["--items", "-zp", "--verbose"]),
+        (vec!["-zp".to_owned()], None, true)
+    );
+    assert_eq!(
+        values(&["--items", "-zp", "more", "--verbose"]),
+        (vec!["-zp".to_owned(), "more".to_owned()], None, true)
+    );
+    // A cluster that is not a value of `--items` still owns the next word.
+    assert_eq!(
+        owned(&["--items", "a", "-p", "--verbose"]),
+        [false, false, false, true]
+    );
+    assert_eq!(
+        values(&["--items", "a", "-p", "--verbose"]),
+        (vec!["a".to_owned()], Some("--verbose".to_owned()), false)
+    );
+    assert_eq!(
+        owned(&["--items=a", "-p", "--verbose"]),
+        [false, false, true]
+    );
+    // A known spelling is never the first value, so it keeps its operand.
+    assert_eq!(owned(&["--items", "-p", "--verbose"]), [false, false, true]);
+    assert_eq!(
+        code(&run(build(), &["--items", "-p", "--verbose"])),
+        "MISSING_VALUE"
+    );
+    // The built-in after such a value is read as a built-in.
+    let help = run(build(), &["--items", "-zp", "--help"]);
+    assert!(help.stdout.contains("Usage: app"), "{:?}", help.error);
+}
