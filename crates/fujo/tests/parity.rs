@@ -2082,3 +2082,39 @@ fn help_omits_constraints_on_inputs_without_a_command_line_form() {
     assert!(!help.contains("note"), "{help}");
     assert!(!help.contains("Constraints:"), "{help}");
 }
+
+#[test]
+fn an_interactive_password_override_marks_the_input_sensitive() {
+    let token = flag::string("token").env("TOKEN");
+    assert!(!token.schema().sensitive);
+    let app = Cli::new("app").default(
+        Command::new("login")
+            .flag(token.clone())
+            .interactive(|_| {
+                Ok(BTreeMap::from([(
+                    "token".into(),
+                    Some(Prompt::password("Token")),
+                )]))
+            })
+            .action(|_| Ok(())),
+    );
+    let argv = [] as [&str; 0];
+    let resolved = app
+        .execute(argv, prompted(["s3cret".into()]))
+        .resolved
+        .unwrap();
+    // The handler reads the answer. Framework output does not.
+    assert_eq!(resolved.get(&token).unwrap().as_deref(), Some("s3cret"));
+    assert_eq!(resolved.json()["flags"]["token"], "[redacted]");
+    assert!(!format!("{resolved:?}").contains("s3cret"));
+    // The flag holds a secret for this run, whichever source supplied it.
+    let mut options = prompted([]);
+    options
+        .resolve
+        .env
+        .insert("TOKEN".into(), "from-env".into());
+    let resolved = app.execute(argv, options).resolved.unwrap();
+    assert_eq!(resolved.get(&token).unwrap().as_deref(), Some("from-env"));
+    assert_eq!(resolved.json()["flags"]["token"], "[redacted]");
+    assert!(!format!("{resolved:?}").contains("from-env"));
+}

@@ -205,21 +205,28 @@ pub fn resolve(
         .transpose()?
         .unwrap_or_default();
     for input in schema.flags.iter().chain(&schema.args) {
+        let chosen = interactive
+            .get(&input.name)
+            .filter(|_| input.surface == Surface::Flag);
+        // A password prompt chosen for this run makes the input sensitive, as
+        // `Input::prompt` does for one attached to the declaration.
+        let password = matches!(chosen, Some(Some(prompt)) if prompt.kind == PromptKind::Password);
         let values = if input.surface == Surface::Flag {
-            &resolved.flags
+            &mut resolved.flags
         } else {
-            &resolved.args
+            &mut resolved.args
         };
-        if values.contains_key(&input.name)
-            || hard_errors.contains(&(input.surface as u8, input.name.clone()))
-        {
+        if let Some(value) = values.get_mut(&input.name) {
+            value.sensitive |= password;
+            continue;
+        }
+        if hard_errors.contains(&(input.surface as u8, input.name.clone())) {
             continue;
         }
         let mut input = input.clone();
-        if input.surface == Surface::Flag
-            && let Some(prompt) = interactive.get(&input.name)
-        {
+        if let Some(prompt) = chosen {
             input.declaration.prompt = prompt.clone();
+            input.declaration.sensitive |= password;
         }
         match resolve_input(&input, None, options, true) {
             Ok(Some((value, source))) => record(&mut resolved, &input, value, source),
