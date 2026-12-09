@@ -17,8 +17,8 @@ The `shell-tests` feature requires Bash, Zsh, Fish, PowerShell, and Python 3 on
 PATH as `bash`, `zsh`, `fish`, `pwsh`, and `python3`. Zsh line-editor tests use
 Unix PTYs. Tests without `shell-tests` need no external shells. `mise.toml` pins
 PowerShell, so `mise exec -- cargo test --workspace --all-features` installs it
-on first use and puts `pwsh` on PATH for the run. `--all-targets`
-includes examples but excludes doctests, so also run ordinary `cargo test`.
+on first use and puts `pwsh` on PATH for the run. `--all-targets` includes
+examples but excludes doctests, so also run ordinary `cargo test`.
 
 CI runs core checks on Linux, macOS, and Windows. Separate Linux jobs test shell
 completions and terminal frame timing, feature combinations, reference behavior,
