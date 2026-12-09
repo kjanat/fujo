@@ -168,6 +168,19 @@ impl Cli {
         }
         self.complete_values(words, options, env, mode.unwrap_or(Mode::All))
     }
+    /// Whether the run reads this word as one of its own flags, before a
+    /// command flag that does not own it could take it as a value.
+    fn reads_itself(&self, word: &str) -> bool {
+        let schema = self.schema();
+        self.precedes_config(word.as_ref())
+            || (schema.version.is_some() && (word == "--version" || word == schema.version_short()))
+            || (schema.completions
+                && (word == "--completions" || word.starts_with("--completions=")))
+            || (schema.config
+                && (word == "--config"
+                    || word.starts_with("--config=")
+                    || (schema.no_config_flag && word == "--no-config")))
+    }
     /// The command the words reach. `Err` means the words must not be
     /// completed at all.
     fn invocation_for(
@@ -324,12 +337,18 @@ impl Cli {
         };
         // A failing callback still leaves the command names.
         let values = completer(&request).unwrap_or_default();
+        // A flag that does not own dash-prefixed words never sees one the
+        // run reads itself, so such a word is not a value to offer.
+        let unowned = position
+            .pending
+            .is_some_and(|flag| !flag.allow_hyphen_values);
         let mut seen = BTreeSet::new();
         Reply::of(
             commands
                 .into_iter()
                 .chain(values)
                 .filter(|value| clean(value) && value.starts_with(prefix) && position.takes(value))
+                .filter(|value| !(unowned && self.reads_itself(value)))
                 .filter(|value| seen.insert(value.clone()))
                 .map(|value| match mode {
                     Mode::ValueOnly => value,

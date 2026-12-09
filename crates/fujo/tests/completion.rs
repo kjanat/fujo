@@ -1929,3 +1929,89 @@ fn powershell_leaves_no_error_behind_when_the_program_is_missing() {
     let output = run_powershell_in(workspace().path(), &probe);
     assert_eq!(output.replace('\r', ""), "origin\nerrors=0\n");
 }
+
+#[test]
+fn a_variadic_flag_is_not_offered_a_word_the_program_reads_itself() {
+    use fujo::RunOptions;
+    use fujo::config::ConfigSettings;
+    use fujo::value;
+    let others = &["--unknown", "--version=1", "-x", "plain"];
+    let candidates: &'static [&'static str] = &[
+        "--version",
+        "-v",
+        "--json",
+        "--json=false",
+        "--quiet",
+        "-q",
+        "--explain",
+        "--completions",
+        "--completions=bash",
+        "--config",
+        "--config=app.json",
+        "--no-config",
+        "--unknown",
+        "--version=1",
+        "-x",
+        "plain",
+    ];
+    let take = || {
+        command("take")
+            .flag(
+                flag::array("items", value::string())
+                    .variadic()
+                    .complete(fixed(candidates)),
+            )
+            .flag(
+                flag::array("raw", value::string())
+                    .variadic()
+                    .allow_hyphen_values()
+                    .complete(fixed(candidates)),
+            )
+            .action(|ctx| {
+                ctx.out.log("ran");
+                Ok(())
+            })
+    };
+    let app = cli("demo")
+        .version("1.0.0")
+        .version_alias('v')
+        .builtins(fujo::Builtins {
+            explain: true,
+            ..Default::default()
+        })
+        .config(ConfigSettings::new("demo").no_config_flag())
+        .completions()
+        .command(take());
+    // The run reads each built-in before `--items` could take it.
+    assert_eq!(ask(&app, &[], &["take", "--items", ""]), (0, list(others)));
+    assert_eq!(
+        app.execute(["take", "--items", "--version"], RunOptions::default())
+            .stdout,
+        "1.0.0\n"
+    );
+    assert_eq!(
+        app.execute(["take", "--items", "--unknown"], RunOptions::default())
+            .stdout,
+        "ran\n"
+    );
+    // Written in the flag's own word, or owned by it, the value is the flag's.
+    assert_eq!(
+        ask(&app, &[], &["take", "--items=--version"]),
+        (0, list(&["--items=--version", "--items=--version=1"]))
+    );
+    assert_eq!(
+        ask(&app, &[], &["take", "--raw", ""]),
+        (0, list(candidates))
+    );
+    // A program that keeps none of them leaves every word to the flag.
+    let bare = cli("demo")
+        .builtins(fujo::Builtins::none())
+        .completions()
+        .command(take());
+    let free: Vec<_> = candidates
+        .iter()
+        .filter(|value| !value.starts_with("--completions"))
+        .copied()
+        .collect();
+    assert_eq!(ask(&bare, &[], &["take", "--items", ""]), (0, list(&free)));
+}
