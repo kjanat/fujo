@@ -16,15 +16,25 @@ use std::sync::Mutex;
 
 /// Runs one of the constraint cases: `demo` declares relations between its
 /// flags, and the fixture supplies argv and environment.
+///
+/// The fixture's trace is empty for these cases, so the stages that ran are
+/// recorded beside it: a rejected case must stop before the derive.
 fn constrained(case: &serde_json::Value) -> serde_json::Value {
     let name = case["name"].as_str().unwrap();
+    let stages = Arc::new(Mutex::new(Vec::<&str>::new()));
+    let (derived, acted) = (stages.clone(), stages.clone());
     let command = if name.starts_with("constraint-one-") {
         let file = flag::string("file");
         let url = flag::string("url").env("DEMO_URL");
         Command::new("demo")
             .constrain(Constraint::exactly_one((&file, &url)))
             .inputs((file, url))
-            .action(|ctx, _, ()| {
+            .derive(move |_, _, ()| {
+                derived.lock().unwrap().push("derive");
+                Ok(())
+            })
+            .action(move |ctx, _, ()| {
+                acted.lock().unwrap().push("action");
                 ctx.out.log("ok");
                 Ok(())
             })
@@ -42,7 +52,12 @@ fn constrained(case: &serde_json::Value) -> serde_json::Value {
             .constrain(Constraint::all_or_none((&user, &password)))
             .constrain(Constraint::at_most_one((&plain, &depth)))
             .inputs((plain, yaml, since, until, user, password, depth))
-            .action(|ctx, _, ()| {
+            .derive(move |_, _, ()| {
+                derived.lock().unwrap().push("derive");
+                Ok(())
+            })
+            .action(move |ctx, _, ()| {
+                acted.lock().unwrap().push("action");
                 ctx.out.log("ok");
                 Ok(())
             })
@@ -60,10 +75,18 @@ fn constrained(case: &serde_json::Value) -> serde_json::Value {
         .iter()
         .map(|word| word.as_str().unwrap().to_owned());
     let result = Cli::new("demo").default(command).execute(argv, options);
+    let expected: &[&str] = if case["code"].is_null() {
+        &["derive", "action"]
+    } else {
+        &[]
+    };
+    assert_eq!(*stages.lock().unwrap(), expected, "stages of {name}");
     json!({
         "name": name, "argv": case["argv"], "env": case["env"], "trace": [],
         "exitCode": result.exit_code, "code": result.error.map(|e| e.code),
-        "stdout": result.stdout, "starts": 0, "finishes": 0,
+        "stdout": result.stdout,
+        "starts": result.activities.iter().filter(|e| matches!(e, ActivityEvent::Start{..})).count(),
+        "finishes": result.activities.iter().filter(|e| matches!(e, ActivityEvent::Finish{..})).count(),
     })
 }
 
