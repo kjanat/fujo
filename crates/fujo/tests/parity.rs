@@ -2222,3 +2222,36 @@ fn a_collection_prompt_splits_a_text_answer_like_an_environment_value() {
         assert_eq!(resolved.get(input).unwrap(), expected, "{answer}");
     }
 }
+
+#[test]
+fn hidden_input_is_opt_in_for_prompt_engines() {
+    use fujo::prompt::PromptEngine;
+    // An engine written for visible text implements only `prompt`.
+    struct Plain(Mutex<Vec<String>>);
+    impl PromptEngine for Plain {
+        fn prompt(&self, prompt: &Prompt) -> Result<Option<Value>> {
+            self.0.lock().unwrap().push(prompt.message.clone());
+            Ok(Some("typed in the clear".into()))
+        }
+    }
+    let engine = Arc::new(Plain(Mutex::new(vec![])));
+    let session = PromptSession::new(Some(engine.clone()));
+    assert_eq!(
+        session.ask::<String>(&Prompt::input("Name")).unwrap(),
+        "typed in the clear"
+    );
+    let error = session
+        .ask::<String>(&Prompt::password("Token"))
+        .unwrap_err();
+    assert_eq!(error.code, "PROMPT_UNSUPPORTED");
+    let token = flag::string("token")
+        .prompt(Prompt::password("Secret"))
+        .default("fallback".into());
+    let mut options = RunOptions::default();
+    options.resolve.prompter = Some(engine.clone());
+    let result = noop(Command::new("login").flag(token)).execute([] as [&str; 0], options);
+    assert_eq!(code(&result), "PROMPT_UNSUPPORTED");
+    // The engine never saw a password prompt.
+    assert_eq!(*engine.0.lock().unwrap(), ["Name"]);
+    assert!(TestPrompter::new([]).supports_hidden());
+}

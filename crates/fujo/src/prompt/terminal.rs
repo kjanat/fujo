@@ -105,6 +105,10 @@ impl PromptEngine for TerminalPrompter {
             .try_raw_stderr(&format!("{}\n", error.message))
             .is_ok()
     }
+    /// Secret answers are read without echo.
+    fn supports_hidden(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
@@ -177,5 +181,10 @@ mod tests {
         let prompter = TerminalPrompter::new(output.clone());
         assert!(prompter.retry(&CliError::validation("BAD", "Answer yes or no")));
         assert_eq!(output.captured().stderr, "Answer yes or no\n");
+    }
+
+    #[test]
+    fn the_terminal_declares_hidden_input() {
+        assert!(TerminalPrompter::new(Output::capture(Default::default())).supports_hidden());
     }
 }

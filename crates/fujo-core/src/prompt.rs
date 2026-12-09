@@ -97,7 +97,8 @@ impl Prompt {
     }
     /// A hidden text prompt. The answer keeps its whitespace, has no default,
     /// and marks the input it is attached to as sensitive. An empty answer
-    /// asks again unless [`Prompt::empty`] says otherwise.
+    /// asks again unless [`Prompt::empty`] says otherwise. Only an engine
+    /// whose [`PromptEngine::supports_hidden`] is `true` is asked.
     ///
     /// ```
     /// use fujo_core::prompt::{Answer, Prompt, PromptSession, TestPrompter};
@@ -299,8 +300,12 @@ pub trait PromptEngine: Send + Sync {
         false
     }
     /// Whether the engine can read an answer without echoing it.
+    ///
+    /// `false` unless the engine says otherwise, so an engine written for
+    /// visible text is never handed a [`Prompt::password`]. That prompt fails
+    /// with `PROMPT_UNSUPPORTED` instead.
     fn supports_hidden(&self) -> bool {
-        true
+        false
     }
 }
 /// The outcome of presenting one prompt until it is answered or given up.
@@ -499,5 +504,9 @@ impl PromptEngine for TestPrompter {
     }
     fn retry(&self, _error: &CliError) -> bool {
         !self.answers.lock().expect("answer lock").is_empty()
+    }
+    /// Scripted answers are never displayed.
+    fn supports_hidden(&self) -> bool {
+        true
     }
 }
