@@ -216,6 +216,9 @@ impl Cli {
         let mut commands = vec![];
         let target = if let Some(flag) = position.pending {
             Some(flag)
+        } else if !position.after_separator && cursor == "-" {
+            // A lone dash is the start of a flag far more often than a value.
+            None
         } else if !position.after_separator && shaped(cursor) {
             match match_flag(cursor, &position.lookup) {
                 Some((flag, false, Some(inline))) => {

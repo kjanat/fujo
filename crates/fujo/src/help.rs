@@ -176,6 +176,7 @@ fn shows(flag: &InputSchema, options: &HelpOptions) -> bool {
 /// order, then the ungrouped inputs.
 fn groups<'a>(
     inputs: &[&'a InputSchema],
+    declared: &'a [InputSchema],
     program: Option<&ProgramSchema>,
     options: &HelpOptions,
 ) -> Vec<(Option<&'a str>, Vec<&'a InputSchema>)> {
@@ -188,7 +189,7 @@ fn groups<'a>(
     for name in order
         .iter()
         .map(String::as_str)
-        .chain(inputs.iter().filter_map(|input| input.group.as_deref()))
+        .chain(declared.iter().filter_map(|input| input.group.as_deref()))
     {
         if !names.contains(&name) {
             names.push(name);
@@ -368,7 +369,7 @@ pub fn command_help(
         }
     );
     let visible: Vec<_> = positionals.into_iter().filter(|a| !a.hidden).collect();
-    for (group, members) in groups(&visible, program, options) {
+    for (group, members) in groups(&visible, &command.args, program, options) {
         entries(
             &mut text,
             &group.map_or("Arguments".to_owned(), |group| format!("{group} arguments")),
@@ -380,7 +381,7 @@ pub fn command_help(
         );
     }
     let flags = ordered_flags(command, options);
-    for (group, members) in groups(&flags, program, options) {
+    for (group, members) in groups(&flags, &command.flags, program, options) {
         entries(
             &mut text,
             &group.map_or("Options".to_owned(), |group| format!("{group} options")),

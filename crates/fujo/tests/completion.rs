@@ -5,6 +5,9 @@ use fujo::completion::Shell;
 use fujo::completion::generate;
 use fujo::flag;
 use fujo::group;
+#[allow(dead_code)]
+#[path = "../examples/repo.rs"]
+mod repo;
 #[cfg(feature = "shell-tests")]
 use std::io::Write;
 #[cfg(feature = "shell-tests")]
@@ -56,8 +59,16 @@ fn run(shell: &str, args: &[&str], script: &str) -> String {
 }
 #[cfg(feature = "shell-tests")]
 fn run_in(dir: &std::path::Path, shell: &str, args: &[&str], script: &str) -> String {
+    // Programs a test installs in `bin` are found before the system's.
+    let path = std::env::join_paths(
+        std::iter::once(dir.join("bin")).chain(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )),
+    )
+    .unwrap();
     let mut child = Command::new(shell)
         .current_dir(dir)
+        .env("PATH", path)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -552,6 +563,24 @@ fn completion_results(app: &fujo::Cli, shell: Shell, cases: &[&[&str]]) -> Vec<V
 #[cfg(feature = "shell-tests")]
 fn completion_script_results(shell: Shell, cases: &[&[&str]], script: String) -> Vec<Vec<String>> {
     let dir = workspace();
+    script_results_in(dir.path(), shell, cases, script)
+}
+
+#[cfg(feature = "shell-tests")]
+fn script_results_in(
+    dir: &std::path::Path,
+    shell: Shell,
+    cases: &[&[&str]],
+    script: String,
+) -> Vec<Vec<String>> {
+    struct Workspace<'a>(&'a std::path::Path);
+    impl Workspace<'_> {
+        fn path(&self) -> &std::path::Path {
+            self.0
+        }
+    }
+    let dir = Workspace(dir);
+    let program = cases.first().map_or("demo", |words| words[0]);
     if shell == Shell::Zsh {
         let checker = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../scripts/check-completion-zsh.py");
@@ -573,7 +602,7 @@ fn completion_script_results(shell: Shell, cases: &[&[&str]], script: String) ->
                     .map(|word| quote(word))
                     .collect::<Vec<_>>()
                     .join(" ");
-                probe.push_str(&format!("\necho '==CASE'; COMP_WORDBREAKS=' '; COMP_WORDS=({argv}); COMP_CWORD={}; COMPREPLY=(); _demo_complete; printf '%s\\n' \"${{COMPREPLY[@]}}\"\n", words.len()-1));
+                probe.push_str(&format!("\necho '==CASE'; COMP_WORDBREAKS=' '; COMP_WORDS=({argv}); COMP_CWORD={}; COMPREPLY=(); _{program}_complete; printf '%s\\n' \"${{COMPREPLY[@]}}\"\n", words.len()-1));
             }
             Shell::Fish => {
                 let line = words.join(" ");
@@ -1107,5 +1136,383 @@ fn abbreviated_options_respect_exact_names_and_command_scope() {
             "{shell:?}: {:?}",
             results[5]
         );
+    }
+}
+
+// --- Dynamic completion
+
+fn request(mode: &[&str], words: &[&str]) -> Vec<std::ffi::OsString> {
+    mode.iter()
+        .chain(&["--"])
+        .chain(words)
+        .map(Into::into)
+        .collect()
+}
+fn ask(app: &fujo::Cli, mode: &[&str], words: &[&str]) -> (i32, Vec<String>) {
+    let reply = app.complete(
+        &request(mode, words),
+        Default::default(),
+        &Default::default(),
+    );
+    (reply.exit_code, reply.candidates)
+}
+fn list(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| (*value).to_owned()).collect()
+}
+
+#[test]
+fn the_complete_protocol_answers_values_and_leaves_the_rest_to_scripts() {
+    let app = repo::app();
+    assert_eq!(
+        ask(&app, &[], &["switch", ""]),
+        (0, list(&["main", "next", "release/1.0"]))
+    );
+    assert_eq!(ask(&app, &[], &["switch", "ne"]), (0, list(&["next"])));
+    // The callback reads the completing shell's environment.
+    let env = [(
+        "REPO_BRANCHES".to_owned(),
+        "topic/a topic/b main".to_owned(),
+    )]
+    .into();
+    let reply = app.complete(
+        &request(&[], &["switch", "-c", "topic"]),
+        Default::default(),
+        &env,
+    );
+    assert_eq!(reply.candidates, ["topic/a", "topic/b"]);
+    // Exit code 1 hands a word without a callback back to the static script.
+    assert_eq!(ask(&app, &[], &["switch", "--remote", ""]), (1, vec![]));
+    assert_eq!(ask(&app, &[], &["sw"]), (1, vec![]));
+    assert_eq!(ask(&app, &[], &["log", "--since", ""]), (1, vec![]));
+    assert_eq!(ask(&app, &[], &["switch", "--cr"]), (1, vec![]));
+    assert_eq!(ask(&app, &[], &[]), (1, vec![]));
+    // Nothing is offered once the positional is filled or after a bad word.
+    assert_eq!(ask(&app, &[], &["switch", "main", ""]), (1, vec![]));
+    assert_eq!(ask(&app, &[], &["switch", "--bogus", ""]), (1, vec![]));
+    // After `--` a word is always the argument.
+    assert_eq!(ask(&app, &[], &["switch", "--", "m"]), (0, list(&["main"])));
+}
+
+#[test]
+fn the_complete_protocol_drops_flags_a_constraint_rules_out() {
+    let app = repo::app();
+    let (code, flags) = ask(&app, &[], &["switch", "--create", "-"]);
+    assert_eq!(code, 0);
+    assert!(flags.contains(&"--remote".to_owned()), "{flags:?}");
+    assert!(flags.contains(&"--create".to_owned()), "{flags:?}");
+    assert!(flags.contains(&"--help".to_owned()), "{flags:?}");
+    assert!(!flags.contains(&"--detach".to_owned()), "{flags:?}");
+    assert_eq!(
+        ask(&app, &["--blocked-flags"], &["switch", "-c"]),
+        (0, list(&["detach"]))
+    );
+    assert_eq!(
+        ask(&app, &["--blocked-flags"], &["switch", "--detach", "main"]),
+        (0, list(&["create"]))
+    );
+    assert_eq!(ask(&app, &["--blocked-flags"], &["switch"]), (0, vec![]));
+    // A flag switched off again blocks nothing, and `requires` never does.
+    assert_eq!(
+        ask(&app, &["--blocked-flags"], &["switch", "--create=false"]),
+        (0, vec![])
+    );
+    assert_eq!(
+        ask(&app, &["--blocked-flags"], &["log", "--until", "x"]),
+        (0, vec![])
+    );
+    // Without a rule in play the static script lists the flags.
+    assert_eq!(ask(&app, &[], &["switch", "-"]), (1, vec![]));
+    // Values come without the flag prefix when a shell asks for that.
+    let branch = flag::string("branch").complete(|_| Ok(vec!["main".into(), "next".into()]));
+    let inline = cli("demo")
+        .completions()
+        .command(command("push").flag(branch));
+    assert_eq!(
+        ask(&inline, &[], &["push", "--branch=m"]),
+        (0, list(&["--branch=main"]))
+    );
+    assert_eq!(
+        ask(&inline, &["--value-only"], &["push", "--branch=m"]),
+        (0, list(&["main"]))
+    );
+}
+
+#[test]
+fn the_complete_command_prints_candidates_and_reports_fallback() {
+    let app = repo::app();
+    let run = |argv: &[&str]| app.execute(argv.iter().copied(), fujo::RunOptions::default());
+    let result = run(&["__complete", "--", "switch", "re"]);
+    assert_eq!(
+        (result.exit_code, result.stdout.as_str()),
+        (0, "release/1.0\n")
+    );
+    assert_eq!(result.stderr, "");
+    let result = run(&["__complete", "--", "switch", "--remote", ""]);
+    assert_eq!((result.exit_code, result.stdout.as_str()), (1, ""));
+    assert_eq!(result.stderr, "");
+    // Without completions the word is an ordinary argument.
+    let plain = cli("demo").command(command("run"));
+    let result = plain.execute(["__complete", "--", "run"], fujo::RunOptions::default());
+    assert_eq!(result.error.unwrap().code, "UNKNOWN_COMMAND");
+}
+
+#[test]
+fn scripts_ask_the_program_only_when_completions_are_dynamic() {
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        assert!(
+            !generate(app().schema(), shell).contains("__complete"),
+            "{shell:?}"
+        );
+        let script = generate(repo::app().schema(), shell);
+        assert!(script.contains("__complete"), "{shell:?}");
+        // Static suggestions are part of the script itself.
+        assert!(
+            script.contains("origin") && script.contains("upstream"),
+            "{shell:?}"
+        );
+    }
+}
+
+#[test]
+fn scripts_omit_stdin_only_inputs_and_terminal_styling() {
+    let body = flag::string("body").stdin_with(fujo::schema::StdinBinding::stdin_only());
+    let note = fujo::arg::enumeration("note", ["never-offered"])
+        .optional()
+        .stdin_with(fujo::schema::StdinBinding::stdin_only());
+    let app = cli("demo").completions().command(
+        command("add")
+            .describe(
+                "\x1b[1mAdd\x1b[0m a \x1b]8;;https://example.com\x1b\\note\x1b]8;;\x1b\\\nnow",
+            )
+            .flag(body)
+            .flag(flag::boolean("force").describe("\x1b[31mOverwrite\x1b[39m"))
+            .arg(note)
+            .arg(fujo::arg::enumeration("kind", ["text", "link"])),
+    );
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        let script = generate(app.schema(), shell);
+        assert!(!script.contains("body"), "{shell:?}");
+        assert!(!script.contains("never-offered"), "{shell:?}");
+        assert!(!script.contains('\x1b'), "{shell:?}");
+        if shell != Shell::Bash {
+            assert!(script.contains("Add a note now"), "{shell:?}: {script}");
+            assert!(script.contains("Overwrite"), "{shell:?}");
+        }
+    }
+}
+
+#[test]
+fn scripts_list_the_configured_version_alias_and_no_config_flag() {
+    let app = cli("demo")
+        .version("1.0.0")
+        .version_alias('v')
+        .config(fujo::config::ConfigSettings::new("demo").no_config_flag())
+        .command(command("run"));
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        let script = generate(app.schema(), shell);
+        assert!(script.contains("no-config"), "{shell:?}");
+        assert!(
+            !script.contains("'-V'") && !script.contains("-s 'V'"),
+            "{shell:?}"
+        );
+    }
+}
+
+/// Install a `repo` program that answers `__complete` from the application
+/// itself, and records any request the cases did not predict.
+#[cfg(feature = "shell-tests")]
+fn install(app: &fujo::Cli, dir: &std::path::Path, cases: &[&[&str]]) {
+    use std::os::unix::fs::PermissionsExt;
+    let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
+    let mut table = std::collections::BTreeMap::new();
+    for words in cases {
+        let (line, before) = (&words[1..], &words[1..words.len() - 1]);
+        for (mode, words) in [
+            (&[][..], line),
+            (&["--value-only"], line),
+            (&["--blocked-flags"], before),
+        ] {
+            let key: Vec<_> = mode.iter().chain(&["--"]).chain(words).copied().collect();
+            table.insert(key.join("\x1f"), ask(app, mode, words));
+        }
+    }
+    let mut stub = String::from(
+        "#!/bin/sh\n[ \"$1\" = __complete ] || exit 64\nshift\nIFS=$(printf '\\037')\nkey=\"$*\"\ncase \"$key\" in\n",
+    );
+    for (key, (code, candidates)) in table {
+        stub.push_str(&format!("  {}) ", quote(&key)));
+        if !candidates.is_empty() {
+            let lines: Vec<_> = candidates.iter().map(|value| quote(value)).collect();
+            stub.push_str(&format!("printf '%s\\n' {}; ", lines.join(" ")));
+        }
+        stub.push_str(&format!("exit {code} ;;\n"));
+    }
+    stub.push_str(
+        "  *) printf '%s\\n' \"$key\" | tr '\\037' ' ' >> \"$0.missed\"; exit 1 ;;\nesac\n",
+    );
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let program = bin.join(app.schema().name.as_str());
+    std::fs::write(&program, stub).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(feature = "shell-tests")]
+fn dynamic_results(shell: Shell, cases: &[&[&str]]) -> Vec<Vec<String>> {
+    let app = repo::app();
+    let dir = workspace();
+    install(&app, dir.path(), cases);
+    let results = script_results_in(dir.path(), shell, cases, generate(app.schema(), shell));
+    let missed = std::fs::read_to_string(dir.path().join("bin/repo.missed")).unwrap_or_default();
+    assert_eq!(
+        missed, "",
+        "{shell:?} sent requests the cases do not explain"
+    );
+    results
+}
+
+#[test]
+#[cfg(feature = "shell-tests")]
+fn every_shell_completes_dynamic_and_suggested_values() {
+    let cases: &[&[&str]] = &[
+        &["repo", "switch", "ma"],
+        &["repo", "switch", "-c", "rel"],
+        &["repo", "switch", "--remote", "up"],
+        &["repo", "switch", "--remote=or"],
+        &["repo", "sw"],
+        &["repo", "switch", "--det"],
+        &["repo", "switch", "main", "ne"],
+        &["repo", "log", "--no-c"],
+    ];
+    let expected = [
+        "main",
+        "release/1.0",
+        "upstream",
+        "--remote=origin",
+        "switch",
+        "--detach",
+        "",
+        "",
+    ];
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        let results = dynamic_results(shell, cases);
+        for ((case, actual), expected) in cases.iter().zip(results).zip(expected) {
+            if expected.is_empty() {
+                assert!(
+                    actual.is_empty()
+                        || (shell == Shell::PowerShell
+                            && actual == [case.last().unwrap().to_string()]),
+                    "{shell:?} {case:?}: {actual:?}"
+                );
+            } else {
+                assert_eq!(actual, [expected], "{shell:?} {case:?}");
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "shell-tests")]
+fn shells_list_every_dynamic_candidate_and_hide_conflicting_flags() {
+    for shell in [Shell::Bash, Shell::Fish, Shell::PowerShell] {
+        let results = dynamic_results(
+            shell,
+            &[
+                &["repo", "switch", ""],
+                &["repo", "switch", "--create", "--"],
+                &["repo", "switch", "--"],
+            ],
+        );
+        for branch in ["main", "next", "release/1.0"] {
+            assert!(
+                results[0].contains(&branch.to_owned()),
+                "{shell:?}: {:?}",
+                results[0]
+            );
+        }
+        assert!(
+            results[1].contains(&"--remote".to_owned()),
+            "{shell:?}: {:?}",
+            results[1]
+        );
+        assert!(
+            !results[1].contains(&"--detach".to_owned()),
+            "{shell:?}: {:?}",
+            results[1]
+        );
+        assert!(
+            results[2].contains(&"--detach".to_owned()),
+            "{shell:?}: {:?}",
+            results[2]
+        );
+    }
+}
+
+#[cfg(feature = "shell-tests")]
+fn spread_app() -> fujo::Cli {
+    use fujo::{arg, value};
+    cli("demo").command(
+        command("build")
+            .flag(
+                flag::array("target", value::enumeration(["linux", "macos", "windows"])).variadic(),
+            )
+            .flag(flag::boolean("cache").separate_value())
+            .flag(flag::boolean("verbose").alias("v"))
+            .arg(arg::enumeration("profile", ["debug", "release"]))
+            .arg(arg::enumeration("mode", ["fast", "slow"])),
+    )
+}
+
+#[test]
+#[cfg(feature = "shell-tests")]
+fn scripts_follow_variadic_flags_and_separate_boolean_values() {
+    let cases: &[&[&str]] = &[
+        // Every word after a variadic flag is another of its values.
+        &["demo", "build", "--target", "li"],
+        &["demo", "build", "--target", "linux", "ma"],
+        &["demo", "build", "--target", "linux", "macos", "wi"],
+        &["demo", "build", "--target=linux", "ma"],
+        &["demo", "build", "--target", "linux", "de"],
+        // The next flag or `--` ends them.
+        &["demo", "build", "--target", "linux", "-v", "de"],
+        &["demo", "build", "--target", "linux", "--", "re"],
+        &["demo", "build", "--target", "linux", "--ver"],
+        // A boolean literal after the flag is its value, and any other word is not.
+        &["demo", "build", "--cache", "false", "de"],
+        &["demo", "build", "--cache", "false", "debug", "fa"],
+        &["demo", "build", "--cache", "de"],
+        &["demo", "build", "--cache", "debug", "sl"],
+        // A flag without the option leaves the literal to the arguments.
+        &["demo", "build", "-v", "true", "fa"],
+    ];
+    let expected = [
+        "linux",
+        "macos",
+        "windows",
+        "macos",
+        "",
+        "debug",
+        "release",
+        "--verbose",
+        "debug",
+        "fast",
+        "debug",
+        "slow",
+        "fast",
+    ];
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        let results = completion_results(&spread_app(), shell, cases);
+        for ((case, actual), expected) in cases.iter().zip(results).zip(expected) {
+            if expected.is_empty() {
+                assert!(
+                    actual.is_empty()
+                        || (shell == Shell::PowerShell
+                            && actual == [case.last().unwrap().to_string()]),
+                    "{shell:?} {case:?}: {actual:?}"
+                );
+            } else {
+                assert_eq!(actual, [expected], "{shell:?} {case:?}");
+            }
+        }
     }
 }

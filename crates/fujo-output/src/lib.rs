@@ -1,4 +1,5 @@
 mod activity;
+pub use activity::ActivityOptions;
 pub use activity::Progress;
 pub use activity::Spinner;
 use fujo_error::CliError;
@@ -172,7 +173,22 @@ impl Output {
     pub fn error(&self, message: impl Display) {
         self.write(&format!("{message}\n"), true);
     }
+    /// Write a JSON value to stdout.
+    ///
+    /// A terminal gets indented output, colored when color is on. A pipe and
+    /// JSON mode get one compact line.
     pub fn json(&self, value: &impl Serialize) -> Result<()> {
+        if !self.options.tty || self.options.json {
+            return self.json_line(value);
+        }
+        let mut text = serde_json::to_string_pretty(value)?;
+        if self.options.color {
+            text = color_json(&text);
+        }
+        self.write(&format!("{text}\n"), false);
+        self.finish()
+    }
+    fn json_line(&self, value: &impl Serialize) -> Result<()> {
         self.write(&format!("{}\n", serde_json::to_string(value)?), false);
         self.finish()
     }
@@ -210,7 +226,7 @@ impl Output {
     }
     pub fn table(&self, rows: &[Value], columns: &[Column], format: TableFormat) -> Result<()> {
         if self.options.json || format == TableFormat::Json {
-            return self.json(&rows);
+            return self.json_line(&rows);
         }
         let cells: Vec<Vec<String>> = rows
             .iter()
@@ -338,6 +354,54 @@ impl State {
         Some(error)
     }
 }
+/// Color serialized JSON: cyan keys, green strings, yellow numbers, and
+/// magenta literals.
+fn color_json(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut colored = String::with_capacity(text.len() * 2);
+    let mut plain = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        let start = at;
+        let code = match bytes[at] {
+            b'"' => {
+                at += 1;
+                while at < bytes.len() && bytes[at] != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+                at = (at + 1).min(bytes.len());
+                let next = bytes[at..].iter().find(|byte| !byte.is_ascii_whitespace());
+                if next == Some(&b':') { 36 } else { 32 }
+            }
+            b'-' | b'0'..=b'9' => {
+                while at < bytes.len() && b"0123456789.eE+-".contains(&bytes[at]) {
+                    at += 1;
+                }
+                33
+            }
+            // Serialized JSON has no other bare words than true, false, and null.
+            b't' | b'f' | b'n' => {
+                while at < bytes.len() && bytes[at].is_ascii_lowercase() {
+                    at += 1;
+                }
+                35
+            }
+            _ => {
+                at += 1;
+                continue;
+            }
+        };
+        let _ = write!(
+            colored,
+            "{}\x1b[{code}m{}\x1b[0m",
+            &text[plain..start],
+            &text[start..at]
+        );
+        plain = at;
+    }
+    colored.push_str(&text[plain..]);
+    colored
+}
 #[derive(Debug, Clone)]
 pub struct Column {
     pub key: String,
@@ -443,6 +507,50 @@ mod tests {
             }
         );
     }
+    #[test]
+    fn json_is_indented_in_a_terminal_and_compact_elsewhere() {
+        let value =
+            serde_json::json!({"name": "a \"b\": c", "n": [-1.5e3, true, null], "empty": {}});
+        let compact = "{\"empty\":{},\"n\":[-1500.0,true,null],\"name\":\"a \\\"b\\\": c\"}\n";
+        let write = |options: OutputOptions| {
+            let out = Output::capture(options);
+            out.json(&value).unwrap();
+            out.captured().stdout
+        };
+        assert_eq!(write(OutputOptions::default()), compact);
+        let tty = OutputOptions {
+            tty: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            write(OutputOptions {
+                json: true,
+                color: true,
+                ..tty.clone()
+            }),
+            compact
+        );
+        let pretty = "{\n  \"empty\": {},\n  \"n\": [\n    -1500.0,\n    true,\n    null\n  ],\n  \"name\": \"a \\\"b\\\": c\"\n}\n";
+        assert_eq!(write(tty.clone()), pretty);
+        let colored = write(OutputOptions {
+            color: true,
+            ..tty.clone()
+        });
+        assert_eq!(
+            colored,
+            "{\n  \x1b[36m\"empty\"\x1b[0m: {},\n  \x1b[36m\"n\"\x1b[0m: [\n    \x1b[33m-1500.0\x1b[0m,\n    \x1b[35mtrue\x1b[0m,\n    \x1b[35mnull\x1b[0m\n  ],\n  \x1b[36m\"name\"\x1b[0m: \x1b[32m\"a \\\"b\\\": c\"\x1b[0m\n}\n"
+        );
+        // A table asked for as JSON stays one line.
+        let out = Output::capture(OutputOptions { color: true, ..tty });
+        out.table(
+            &[serde_json::json!({"name": "one"})],
+            &[Column::new("name", "Name")],
+            TableFormat::Json,
+        )
+        .unwrap();
+        assert_eq!(out.captured().stdout, "[{\"name\":\"one\"}]\n");
+    }
+
     #[test]
     fn activities_clean_up_on_drop_and_are_silent_when_piped() {
         let out = Output::capture(Default::default());

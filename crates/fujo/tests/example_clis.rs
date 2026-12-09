@@ -15,6 +15,8 @@ mod prompter;
 #[cfg(feature = "url")]
 #[path = "../examples/release.rs"]
 mod release;
+#[path = "../examples/repo.rs"]
+mod repo;
 #[cfg(feature = "url")]
 #[path = "../examples/settings.rs"]
 mod settings;
@@ -276,6 +278,7 @@ fn every_example_has_non_executing_json_help_and_four_shell_completions() {
         manifest::app(),
         greet::app(),
         deploy::app(),
+        repo::app(),
     ] {
         let result = invoke(app.clone(), &["--help", "--json"], RunOptions::default());
         assert_eq!(document(&result)["format"], "fujo");
@@ -322,12 +325,121 @@ fn every_example_main_returns_the_process_exit_code() {
     let _: fn() -> ExitCode = deploy::main;
     let _: fn() -> ExitCode = greet::main;
     let _: fn() -> ExitCode = manifest::main;
+    let _: fn() -> ExitCode = repo::main;
     #[cfg(feature = "url")]
     let _: fn() -> ExitCode = release::main;
     #[cfg(feature = "url")]
     let _: fn() -> ExitCode = settings::main;
     #[cfg(feature = "terminal-activity")]
     let _: fn() -> ExitCode = terminal::main;
+}
+
+#[test]
+fn repo_checks_constraints_and_completes_branches() {
+    let run = |args: &[&str]| invoke(repo::app(), args, RunOptions::default());
+    assert_eq!(run(&["switch", "main"]).stdout, "Switched to main\n");
+    let result = run(&["switch", "-c", "topic", "--remote", "origin"]);
+    assert_eq!(
+        result.stdout,
+        "Created and switched to topic\nTracking origin/topic\n"
+    );
+    let result = run(&["switch", "--create", "--detach", "main"]);
+    assert_eq!(result.exit_code, 1);
+    assert_eq!(result.stderr, "--create conflicts with --detach\n");
+    assert_eq!(
+        run(&["-v"]).stdout,
+        concat!(env!("CARGO_PKG_VERSION"), "\n")
+    );
+    let result = run(&["__complete", "--", "switch", "re"]);
+    assert_eq!(result.stdout, "release/1.0\n");
+    let result = run(&["__complete", "--blocked-flags", "--", "switch", "--detach"]);
+    assert_eq!(result.stdout, "create\n");
+}
+
+#[test]
+fn repo_log_reads_variadic_separate_and_hyphen_values() {
+    let run = |args: &[&str]| invoke(repo::app(), args, RunOptions::default());
+    let result = run(&[
+        "log",
+        "--path",
+        "src",
+        "tests",
+        "--grep",
+        "-fix",
+        "--decorate",
+        "false",
+        "--since",
+        "v1",
+    ]);
+    assert_eq!(
+        document(&result),
+        json!({
+            "paths": ["src", "tests"], "range": ["v1", null], "graph": false,
+            "decorate": false, "raw": false, "grep": "-fix", "limit": 10,
+        })
+    );
+    let result = run(&["log", "--until", "v2"]);
+    assert_eq!(result.error.unwrap().code, "MISSING_DEPENDENT_FLAG");
+    let result = run(&["log", "--since", "v2", "--until", "v2"]);
+    let error = result.error.unwrap();
+    assert_eq!(error.code, "COMMAND_VALIDATION_FAILED");
+    assert_eq!(error.message, "--since and --until name the same commit");
+    let help = run(&["log", "--help"]).stdout;
+    assert!(help.find("Range options:").unwrap() < help.find("Format options:").unwrap());
+    assert!(!help.contains("--raw"), "{help}");
+    assert!(run(&["log", "--help=all"]).stdout.contains("--raw"));
+    assert_eq!(
+        run(&["log", "--help=range"]).stdout,
+        "Range options:\n  --since <value>  Oldest commit to show\n  --until <value>  Newest commit to show\n"
+    );
+}
+
+#[test]
+fn repo_login_reads_its_namespace_and_asks_for_the_rest() {
+    let mut options = RunOptions::default();
+    for (name, value) in [
+        ("REPO_HOST", ""),
+        ("REPO_MIRROR_COUNT", "2"),
+        ("REPO_MIRROR_0", "eu.example.com"),
+        ("REPO_MIRROR_1", "us.example.com"),
+        ("HOST", "ignored.example.com"),
+    ] {
+        options.resolve.env.insert(name.into(), value.into());
+    }
+    let mut scripted = options.clone();
+    scripted.resolve.prompter = Some(Arc::new(fujo::prompt::TestPrompter::new([
+        fujo::prompt::Answer::from("s3cret"),
+        fujo::prompt::Answer::from(true),
+    ])));
+    let result = invoke(repo::app(), &["login"], scripted);
+    assert_eq!(
+        result.stdout,
+        "Signed in to example.com with a 6-character token\nRegistered mirror eu.example.com\nRegistered mirror us.example.com\nThis device will stay signed in\n"
+    );
+    assert!(!format!("{result:?}").contains("s3cret"));
+    // Without a terminal the token comes from the environment and nothing is asked.
+    options
+        .resolve
+        .env
+        .insert("REPO_TOKEN".into(), "abc".into());
+    let result = invoke(
+        repo::app(),
+        &["login", "--host", "git.example.com"],
+        options,
+    );
+    assert!(
+        result
+            .stdout
+            .starts_with("Signed in to git.example.com with a 3-character token\n")
+    );
+    assert!(!result.stdout.contains("stay signed in"));
+    let error = invoke(repo::app(), &["login"], RunOptions::default())
+        .error
+        .unwrap();
+    assert_eq!(
+        error.suggest.as_deref(),
+        Some("Provide --token <value> or set REPO_TOKEN")
+    );
 }
 
 #[test]

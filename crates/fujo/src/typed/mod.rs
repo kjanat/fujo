@@ -252,6 +252,11 @@ impl Scope<'_> {
     pub fn ask<T: serde::de::DeserializeOwned>(&self, prompt: &crate::prompt::Prompt) -> Result<T> {
         self.context.prompts.ask(prompt)
     }
+    /// Whether [`ask`](Self::ask) can reach a person. `false` without an
+    /// interactive terminal or a scripted prompter.
+    pub fn interactive(&self) -> bool {
+        self.context.prompts.available()
+    }
     pub fn shared<G, S: Clone + Send + 'static, N>(
         &self,
         pipeline: &Pipeline<G, S, N>,

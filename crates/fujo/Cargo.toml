@@ -54,6 +54,10 @@ required-features = ["completion"]
 name              = "manifest"
 required-features = ["completion"]
 
+[[example]]
+name              = "repo"
+required-features = ["completion"]
+
 [dependencies]
 fujo-complete         = { workspace = true, optional = true }
 fujo-core.workspace   = true

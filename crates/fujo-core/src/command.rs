@@ -182,14 +182,16 @@ impl ProgramSchema {
         self.no_config_flag = enabled;
         self
     }
-    /// Whether any reachable input declares a dynamic completion callback.
+    /// Whether completions depend on the words typed so far: an input with a
+    /// completion callback, or a constraint that rules out other inputs.
     pub fn has_dynamic_completion(&self) -> bool {
         fn any(command: &CommandSchema) -> bool {
             command
                 .flags
                 .iter()
                 .chain(&command.args)
-                .any(|input| input.dynamic_completion)
+                .any(|input| input.dynamic_completion && input.accepts_argv())
+                || command.has_exclusions()
                 || command.commands.iter().any(any)
         }
         self.flags.iter().any(|flag| flag.dynamic_completion)
@@ -463,6 +465,12 @@ pub struct CommandSchema {
     pub help_topics: Vec<HelpTopic>,
 }
 impl CommandSchema {
+    /// Whether a constraint rules out inputs once another is supplied.
+    pub fn has_exclusions(&self) -> bool {
+        self.constraints
+            .iter()
+            .any(Constraint::excludes_other_inputs)
+    }
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),

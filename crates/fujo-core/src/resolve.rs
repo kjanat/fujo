@@ -13,6 +13,7 @@ use crate::schema::Kind;
 use crate::schema::PathType;
 use crate::schema::Presence;
 use crate::schema::Split;
+use crate::schema::StdinWhen;
 use crate::schema::Surface;
 use crate::value::NativeValue;
 use serde::Serialize;
@@ -515,7 +516,8 @@ fn resolve_input(
                 "REQUIRED_ARG"
             },
             format!("Required {} is missing", input.display_name()),
-        ));
+        )
+        .suggest(required_hint(input, options.env_prefix.as_deref())));
     } else {
         return Ok(None);
     };
@@ -523,6 +525,52 @@ fn resolve_input(
         validate(&native).map_err(|e| input.failure(&e.code, &e.message, false))?;
     }
     Ok(Some((native, source)))
+}
+/// Name every source a missing required input could have come from.
+fn required_hint(input: &InputSchema, prefix: Option<&str>) -> String {
+    let name = input.display_name();
+    let flag = input.surface == Surface::Flag;
+    let mut sources = vec![];
+    if input.accepts_argv() {
+        sources.push(match (flag, input.kind) {
+            (true, Kind::Boolean | Kind::Count) => format!("Provide {name}"),
+            (true, _) => format!("Provide {name} <value>"),
+            (false, _) if input.variadic => format!("Provide at least one value for {name}"),
+            (false, _) => format!("Provide a value for {name}"),
+        });
+    }
+    if let Some(stdin) = input.stdin {
+        let dash = if flag {
+            format!("pass {name} -")
+        } else {
+            "pass '-'".to_owned()
+        };
+        sources.push(match (stdin.argv, stdin.when) {
+            (false, _) => "pipe a value to stdin".to_owned(),
+            (true, StdinWhen::Dash) => format!("{dash} to read stdin"),
+            (true, StdinWhen::Missing) => "pipe a value to stdin".to_owned(),
+            (true, StdinWhen::DashOrMissing) => format!("pipe a value to stdin or {dash}"),
+        });
+    }
+    if let Some(env) = input.env_names(prefix).into_iter().next() {
+        sources.push(format!("set {env}"));
+    } else if let Some(family) = &input.env_indexed {
+        let count = input.env_name(&family.count, prefix);
+        sources.push(format!("set {count} and its entries"));
+    }
+    if let Some(path) = &input.config_path {
+        sources.push(format!("add {path} to config"));
+    }
+    let mut text = match sources.as_slice() {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first, second] => format!("{first} or {second}"),
+        [rest @ .., last] => format!("{}, or {last}", rest.join(", ")),
+    };
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    text
 }
 /// Read an indexed environment family that claimed the input.
 ///
