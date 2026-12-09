@@ -2308,3 +2308,38 @@ fn a_session_reports_one_outcome_for_a_rejected_answer() {
     assert_eq!(code(&result), "CONSTRAINT_VIOLATED");
     assert_eq!(result.error.unwrap().message, "Answer yes or no");
 }
+
+#[test]
+fn a_type_mismatch_never_quotes_a_secret_answer() {
+    let session =
+        |answer: &str| PromptSession::new(Some(Arc::new(TestPrompter::new([answer.into()]))));
+    for prompt in [Prompt::password("Token"), Prompt::input("Token").secret()] {
+        let error = session("hunter2").ask::<bool>(&prompt).unwrap_err();
+        assert_eq!(error.code, "PROMPT_TYPE_MISMATCH");
+        assert_eq!(
+            error.message,
+            "The answer to 'Token' has an unexpected type"
+        );
+        assert!(!format!("{error:?}").contains("hunter2"));
+    }
+    // A visible answer keeps the detail that explains the mismatch.
+    let error = session("soon")
+        .ask::<bool>(&Prompt::input("When"))
+        .unwrap_err();
+    assert!(
+        error
+            .message
+            .starts_with("The answer to 'When' has an unexpected type: "),
+        "{}",
+        error.message
+    );
+    // Nothing a handler's failed question prints carries the secret.
+    let app = Cli::new("auth").default(Command::new("login").inputs(()).action(|ctx, (), ()| {
+        let _: bool = ctx.ask(&Prompt::password("Token"))?;
+        Ok(())
+    }));
+    let result = app.execute([] as [&str; 0], prompted(["hunter2".into()]));
+    assert_eq!(code(&result), "PROMPT_TYPE_MISMATCH");
+    assert!(!result.stderr.contains("hunter2"), "{}", result.stderr);
+    assert!(!format!("{:?}", result.error).contains("hunter2"));
+}

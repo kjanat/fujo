@@ -453,12 +453,21 @@ impl PromptSession {
     /// Ask one question and decode its answer: `String` for text, `bool` for
     /// a confirmation, the choice value for a select, and a `Vec` for a
     /// multiselect.
+    ///
+    /// An answer of another type fails with `PROMPT_TYPE_MISMATCH`. The
+    /// message never quotes the answer to a secret or password prompt.
     pub fn ask<T: serde::de::DeserializeOwned>(&self, prompt: &Prompt) -> Result<T> {
         serde_json::from_value(self.ask_value(prompt)?).map_err(|error| {
+            // Serde's message quotes the value it rejected.
+            let detail = if prompt.secret || prompt.kind == PromptKind::Password {
+                String::new()
+            } else {
+                format!(": {error}")
+            };
             CliError::new(
                 "PROMPT_TYPE_MISMATCH",
                 format!(
-                    "The answer to '{}' has an unexpected type: {error}",
+                    "The answer to '{}' has an unexpected type{detail}",
                     prompt.message
                 ),
             )
