@@ -3003,3 +3003,128 @@ fn a_flag_shaped_variadic_value_does_not_take_the_word_after_it() {
     let help = run(build(), &["--items", "-zp", "--help"]);
     assert!(help.stdout.contains("Usage: app"), "{:?}", help.error);
 }
+
+#[test]
+fn a_hyphen_value_is_owned_past_a_built_in_between_the_config_flag_and_its_path() {
+    let token = flag::string("token").allow_hyphen_values();
+    let key = token.clone();
+    let app = Cli::new("demo")
+        .builtins(fujo::cli::Builtins {
+            explain: true,
+            ..Default::default()
+        })
+        .config(ConfigSettings::new("demo"))
+        .command(Command::new("run").flag(token).action(move |ctx| {
+            ctx.out.log(ctx.get(&key)?.unwrap_or_default());
+            Ok(())
+        }));
+    let host = || Host {
+        files: BTreeMap::from([
+            ("settings.json".into(), "{}".into()),
+            ("/project/settings.json".into(), "{}".into()),
+        ]),
+        ..Host::default()
+    };
+    // Where the mode sits does not change which command owns `--help`.
+    for argv in [
+        &[
+            "--config",
+            "settings.json",
+            "--json",
+            "run",
+            "--token",
+            "--help",
+        ][..],
+        &[
+            "--json",
+            "--config",
+            "settings.json",
+            "run",
+            "--token",
+            "--help",
+        ],
+        &[
+            "--config",
+            "--json",
+            "settings.json",
+            "run",
+            "--token",
+            "--help",
+        ],
+        &[
+            "--config",
+            "-q",
+            "settings.json",
+            "run",
+            "--token",
+            "--help",
+        ],
+    ] {
+        let host = host();
+        let result = app.run_with(argv.iter().copied(), RunOptions::default(), &host);
+        assert!(result.success(), "{argv:?} {:?}", result.error);
+        let token = result
+            .resolved
+            .map(|resolved| resolved.json()["flags"]["token"].clone());
+        assert_eq!(
+            token,
+            Some(json!("--help")),
+            "{argv:?} {} {}",
+            result.stdout,
+            result.stderr
+        );
+        assert_eq!(host.read.lock().unwrap().len(), 1, "{argv:?}");
+    }
+    // The other built-ins the run removes before `--config` behave alike.
+    let run = |argv: &[&str]| app.run_with(argv.iter().copied(), RunOptions::default(), &host());
+    let explained = run(&[
+        "--config",
+        "--explain",
+        "settings.json",
+        "run",
+        "--token",
+        "--help",
+    ]);
+    assert!(
+        explained.stdout.starts_with("Stages of run:\n"),
+        "{} {:?}",
+        explained.stdout,
+        explained.error
+    );
+    let help = run(&[
+        "--config",
+        "--help",
+        "settings.json",
+        "run",
+        "--token",
+        "--json",
+    ]);
+    // `--json` is the token here, so the help is not written as JSON.
+    assert!(
+        help.stdout.contains("Usage: demo run"),
+        "{} {:?}",
+        help.stdout,
+        help.error
+    );
+    // A mode that is a value elsewhere stays one, even where another
+    // command declares the same flag without hyphen values.
+    let raw = flag::string("raw").allow_hyphen_values();
+    let key = raw.clone();
+    let app = Cli::new("demo")
+        .config(ConfigSettings::new("demo"))
+        .command(Command::new("search").flag(raw).action(move |ctx| {
+            ctx.out.log(ctx.get(&key)?.unwrap_or_default());
+            Ok(())
+        }))
+        .command(
+            Command::new("group").command(
+                Command::new("show")
+                    .flag(flag::boolean("raw"))
+                    .action(|_| Ok(())),
+            ),
+        );
+    for value in ["--json", "-q", "--help"] {
+        let result = app.execute(["--raw", value, "search"], RunOptions::default());
+        assert_eq!(result.stdout, format!("{value}\n"), "{:?}", result.error);
+    }
+}

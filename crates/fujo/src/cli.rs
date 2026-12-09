@@ -620,12 +620,40 @@ impl Cli {
             probe.remove(0);
         }
         if self.config.is_some() {
+            // The run takes some built-ins out before it reads `--config`.
+            // One between the flag and its path would otherwise leave the
+            // path looking like a command. Elsewhere they stay, because a
+            // flag of the routed command may yet own them.
+            let mut removed = vec![];
+            let mut path_at = None;
+            for index in probe.positions() {
+                let token = &probe.tokens[index];
+                if path_at == Some(index) && self.precedes_config(token) {
+                    removed.push(index);
+                    path_at = Some(index + 1);
+                } else {
+                    path_at = (token == "--config").then_some(index + 1);
+                }
+            }
+            for index in removed.into_iter().rev() {
+                probe.remove(index);
+            }
             let _ = extract_config(&mut probe, self.schema.no_config_flag);
         }
         match self.invocation(&probe, options) {
             Ok(Some(invocation)) => parse::hyphen_operands(argv, &invocation.schema.flags, options),
             _ => parse::hyphen_operands(argv, &self.schema.flags, options),
         }
+    }
+    /// Whether the run removes this word before it reads `--config`: an output
+    /// mode, a help flag, or `--explain`.
+    pub(crate) fn precedes_config(&self, token: &OsStr) -> bool {
+        let builtins = &self.schema.builtins;
+        token.to_str().is_some_and(|arg| {
+            output_mode(arg, builtins).is_some()
+                || (builtins.help && matches!(arg, "--help" | "--help=all" | "-h"))
+                || (builtins.explain && arg == "--explain")
+        })
     }
     /// Apply the CLI's defaults and the plugins, strip the output modes, and
     /// open the output channel.
@@ -1433,6 +1461,17 @@ fn command_index(args: &Args, flags: &[InputSchema], options: ParseOptions) -> O
     }
     None
 }
+/// The output mode a word spells: `true` for JSON, `false` for quiet.
+fn output_mode(arg: &str, builtins: &Builtins) -> Option<bool> {
+    let name = arg.split_once('=').map_or(arg, |(name, _)| name);
+    if builtins.json && name == "--json" {
+        Some(true)
+    } else if builtins.quiet && (name == "--quiet" || arg == "-q") {
+        Some(false)
+    } else {
+        None
+    }
+}
 pub(crate) fn strip_modes(
     args: &mut Args,
     builtins: &Builtins,
@@ -1444,17 +1483,13 @@ pub(crate) fn strip_modes(
         let Some(arg) = args.tokens[index].to_str() else {
             continue;
         };
+        let Some(json) = output_mode(arg, builtins) else {
+            continue;
+        };
         let (name, value) = arg
             .split_once('=')
             .map(|(n, v)| (n, Some(v)))
             .unwrap_or((arg, None));
-        let json = if builtins.json && name == "--json" {
-            true
-        } else if builtins.quiet && (name == "--quiet" || arg == "-q") {
-            false
-        } else {
-            continue;
-        };
         let value = match value {
             None | Some("true" | "1") => Some(true),
             Some("false" | "0") => Some(false),
