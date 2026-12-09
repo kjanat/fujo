@@ -180,7 +180,8 @@ pub fn resolve(
 ) -> Result<Resolved> {
     let mut resolved = Resolved::default();
     let mut errors = vec![];
-    let mut hard_errors = std::collections::BTreeSet::new();
+    // Where each input's first-pass failure sits in `errors`.
+    let mut hard_errors = BTreeMap::new();
     for input in schema.flags.iter().chain(&schema.args) {
         let occurrences = match input.surface {
             Surface::Flag => &parsed.flag_occurrences,
@@ -196,7 +197,7 @@ pub fn resolve(
                 if error.name == crate::error::ErrorKind::Cli {
                     return Err(error);
                 }
-                hard_errors.insert((input.surface as u8, input.name.clone()));
+                hard_errors.insert((input.surface as u8, input.name.clone()), errors.len());
                 errors.push(error);
             }
         }
@@ -223,7 +224,12 @@ pub fn resolve(
             value.sensitive |= password;
             continue;
         }
-        if hard_errors.contains(&(input.surface as u8, input.name.clone())) {
+        if let Some(&index) = hard_errors.get(&(input.surface as u8, input.name.clone())) {
+            // The failure was worded before the prompt was chosen. It stands,
+            // and the rejected value is neither read again nor asked for.
+            if password {
+                redact(input, &mut errors[index], options);
+            }
             continue;
         }
         let mut input = input.clone();
@@ -276,9 +282,13 @@ pub fn resolve(
                 Surface::Arg => resolved.args.get(&input.name),
             };
             if let Some(value) = value
-                && let Err(error) =
+                && let Err(mut error) =
                     validate_native_paths(input, value, options, &mut resolved.skipped_checks)
             {
+                // A prompt chosen for this run may have made the value a secret.
+                if value.sensitive {
+                    input.redact(&mut error);
+                }
                 errors.push(error);
             }
         }
@@ -291,6 +301,20 @@ pub fn resolve(
             errors.next().expect("non-empty error list"),
             errors,
         ))
+    }
+}
+/// Reword a failure that was built before a prompt chosen for this run made
+/// its input sensitive, to what a sensitive declaration would have reported.
+fn redact(input: &InputSchema, error: &mut CliError, options: &ResolveOptions) {
+    input.redact(error);
+    if let Some(family) = &input.env_indexed {
+        let count_var = input.env_name(&family.count, options.env_prefix.as_deref());
+        if let Some(raw) = options.env.get(&count_var) {
+            error.message = error.message.replace(
+                &format!("count '{raw}' from env {count_var}"),
+                &format!("count '[redacted]' from env {count_var}"),
+            );
+        }
     }
 }
 fn record(

@@ -2687,3 +2687,150 @@ fn a_completion_fallback_status_stays_with_its_own_run() {
     assert!(later.success());
     assert_eq!(channel.exit_code(), 0);
 }
+
+#[test]
+fn an_interactive_secret_prompt_redacts_an_error_kept_from_before_it() {
+    type Token = fujo::schema::Flag<String>;
+    fn rejecting(token: Token) -> Token {
+        token.env("TOKEN").validate(|value| {
+            Err(fujo::CliError::validation(
+                "CONSTRAINT_VIOLATED",
+                format!("Rejected {value}"),
+            ))
+        })
+    }
+    let run = |token: Token, chosen: Option<Prompt>, argv: &[&str]| {
+        let mut command = Command::new("login").flag(token);
+        if let Some(prompt) = chosen {
+            command = command
+                .interactive(move |_| Ok(BTreeMap::from([("token".into(), Some(prompt.clone()))])));
+        }
+        let prompter = Arc::new(TestPrompter::new(["retyped".into()]));
+        let mut options = RunOptions::default();
+        options.resolve.prompter = Some(prompter.clone());
+        options.resolve.env.insert("TOKEN".into(), "hunter2".into());
+        let result = Cli::new("app")
+            .default(command.action(|_| Ok(())))
+            .execute(argv.iter().copied(), options);
+        // The rejected value is final. Nothing asks for another one.
+        assert!(prompter.prompts().is_empty());
+        result
+    };
+    // Without a secret prompt the validator's own words are reported.
+    let plain = run(rejecting(flag::string("token")), None, &[]);
+    assert!(plain.stderr.contains("Rejected hunter2"), "{plain:?}");
+    // A prompt attached to the declaration redacts them.
+    let declared = run(
+        rejecting(flag::string("token").prompt(Prompt::password("Token"))),
+        None,
+        &[],
+    );
+    let expected = declared.error.clone().unwrap();
+    assert_eq!(expected.message, "Invalid value for --token: [redacted]");
+    assert_eq!(expected.code, "CONSTRAINT_VIOLATED");
+    assert_eq!(expected.details, Some(json!({ "flag": "token" })));
+    for prompt in [Prompt::password("Token"), Prompt::input("Token").secret()] {
+        for argv in [&[][..], &["--json"]] {
+            let result = run(rejecting(flag::string("token")), Some(prompt.clone()), argv);
+            assert!(!format!("{result:?}").contains("hunter2"), "{result:?}");
+            // The failure and the input it belongs to are still reported.
+            assert_eq!(result.error.as_ref(), Some(&expected), "{result:?}");
+        }
+    }
+    // A prompt that hides nothing leaves the message alone.
+    let visible = run(
+        rejecting(flag::string("token")),
+        Some(Prompt::input("Token")),
+        &[],
+    );
+    assert!(visible.stderr.contains("Rejected hunter2"), "{visible:?}");
+}
+
+#[test]
+fn an_interactive_secret_prompt_redacts_every_failure_of_its_input() {
+    struct Unreadable;
+    impl FileSystem for Unreadable {
+        fn stat(&self, path: &Path) -> Result<Option<fujo::schema::PathType>> {
+            Err(fujo::CliError::new(
+                "IO_ERROR",
+                format!("Cannot read {}", path.display()),
+            ))
+        }
+        fn mkdir(&self, _: &Path) -> Result<()> {
+            Ok(())
+        }
+    }
+    let argv = [] as [&str; 0];
+    let choosing = |command: Command, name: &'static str, prompt: Prompt| {
+        noop(
+            command.interactive(move |_| Ok(BTreeMap::from([(name.into(), Some(prompt.clone()))]))),
+        )
+    };
+
+    // Only the input the prompt belongs to is redacted.
+    let rejected = |name: &str, variable: &str| {
+        flag::string(name).env(variable).validate(|value| {
+            Err(fujo::CliError::validation(
+                "CONSTRAINT_VIOLATED",
+                format!("Rejected {value}"),
+            ))
+        })
+    };
+    let error = choosing(
+        Command::new("app")
+            .flag(rejected("region", "REGION"))
+            .flag(rejected("token", "TOKEN")),
+        "token",
+        Prompt::password("Token"),
+    )
+    .execute(argv, env(&[("REGION", "eu-1"), ("TOKEN", "hunter2")]))
+    .error
+    .unwrap();
+    assert_eq!(
+        error.message,
+        "Multiple validation errors (2):\n  - Invalid value for --region: Rejected eu-1\n  - Invalid value for --token: [redacted]"
+    );
+    assert!(!format!("{error:?}").contains("hunter2"), "{error:?}");
+
+    // An indexed environment count is quoted by its own diagnostics.
+    let keys = || {
+        flag::array("key", value::string())
+            .env_indexed(IndexedEnv::values("KEY_COUNT", "KEY_{index}"))
+    };
+    let secret = Prompt::multiselect("Keys", [Choice::new("a", "A")]).secret();
+    for count in ["hunter2", "99999999999999999999"] {
+        let options = || env(&[("KEY_COUNT", count)]);
+        let declared = noop(Command::new("app").flag(keys().sensitive()))
+            .execute(argv, options())
+            .error
+            .unwrap();
+        assert!(declared.message.contains("'[redacted]'"), "{declared:?}");
+        let chosen = choosing(Command::new("app").flag(keys()), "key", secret.clone())
+            .execute(argv, options())
+            .error
+            .unwrap();
+        assert_eq!(chosen, declared);
+    }
+
+    // A path check runs after the prompt and reports the same input.
+    let checked = || flag::path("keyfile").path_checks(fujo::schema::PathChecks::file());
+    let options = || {
+        let mut options = prompted(["/vault/hunter2".into()]);
+        options.resolve.filesystem = Some(Arc::new(Unreadable));
+        options
+    };
+    let declared = noop(Command::new("app").flag(checked().prompt(Prompt::password("Key file"))))
+        .execute(argv, options())
+        .error
+        .unwrap();
+    assert_eq!(declared.message, "Invalid value for --keyfile: [redacted]");
+    let chosen = choosing(
+        Command::new("app").flag(checked()),
+        "keyfile",
+        Prompt::password("Key file"),
+    )
+    .execute(argv, options())
+    .error
+    .unwrap();
+    assert_eq!(chosen, declared);
+}

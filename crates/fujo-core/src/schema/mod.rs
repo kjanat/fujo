@@ -847,6 +847,14 @@ impl InputSchema {
         );
         error
     }
+    /// Hide the reason in a [`failure`](Self::failure) that was built before
+    /// the input was known to be sensitive.
+    pub(crate) fn redact(&self, error: &mut CliError) {
+        let prefix = format!("Invalid value for {}: ", self.display_name());
+        if error.message.starts_with(&prefix) {
+            error.message = prefix + "[redacted]";
+        }
+    }
     pub(crate) fn decode_scalar(&self, raw: Value, source: Stage) -> Result<Value> {
         self.decode_raw(raw, source)
             .map_err(|e| self.failure(&e.code, &e.message, source == Stage::Cli))
