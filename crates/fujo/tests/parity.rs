@@ -2008,3 +2008,38 @@ fn help_marks_the_spellings_that_take_a_separate_boolean_value() {
     assert_eq!(read(&["-e", "false"]), (true, true));
     assert_eq!(read(&["--no-enabled", "false"]), (false, true));
 }
+
+#[test]
+fn the_command_header_shows_the_version_on_default_command_help() {
+    let headed = || RunOptions {
+        help: HelpOptions::default().command_header(true),
+        ..Default::default()
+    };
+    let command = || {
+        Command::new("tool")
+            .describe("Build things")
+            .action(|_| Ok(()))
+    };
+    // The default command is the program, so its name is not repeated.
+    let alone = Cli::new("tool").version("2.1.0").default(command());
+    let help = alone.execute(["--help"], headed()).stdout;
+    assert!(
+        help.starts_with("tool 2.1.0\n\nBuild things\n\nUsage: tool\n"),
+        "{help}"
+    );
+    let help = alone.execute(["--help"], RunOptions::default()).stdout;
+    assert!(help.starts_with("tool\n\nBuild things\n"), "{help}");
+    // Beside named commands the default command's own page is headed too.
+    let mixed = Cli::new("tool")
+        .version("2.1.0")
+        .default(command().arg(arg::string("target").optional()))
+        .command(Command::new("build").action(|_| Ok(())));
+    let help = mixed.execute(["x", "--help"], headed()).stdout;
+    assert!(help.starts_with("tool 2.1.0\n\nBuild things\n"), "{help}");
+    let help = mixed.execute(["build", "--help"], headed()).stdout;
+    assert!(help.starts_with("tool 2.1.0\n\ntool build\n"), "{help}");
+    // Without a version the header is the name alone.
+    let plain = Cli::new("tool").default(command());
+    let help = plain.execute(["--help"], headed()).stdout;
+    assert!(help.starts_with("tool\n\nBuild things\n"), "{help}");
+}

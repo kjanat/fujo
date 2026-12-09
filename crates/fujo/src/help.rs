@@ -411,11 +411,13 @@ pub fn command_help(
     options: &HelpOptions,
     program: Option<&ProgramSchema>,
 ) -> String {
-    let mut text = String::new();
-    if program.is_some_and(|program| program.name != bin) {
-        text.push_str(&header(program, options));
+    let mut text = header(program, options);
+    if !text.is_empty() && program.is_some_and(|program| program.name == bin) {
+        // The header already names the default command.
+        text.pop();
+    } else {
+        let _ = writeln!(text, "{bin}");
     }
-    let _ = writeln!(text, "{bin}");
     if !command.description.is_empty() {
         let _ = writeln!(text, "\n{}", wrap(&command.description, options.width, 0));
     }
