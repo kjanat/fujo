@@ -2015,3 +2015,38 @@ fn a_variadic_flag_is_not_offered_a_word_the_program_reads_itself() {
         .collect();
     assert_eq!(ask(&bare, &[], &["take", "--items", ""]), (0, list(&free)));
 }
+
+#[test]
+fn a_long_run_of_variadic_values_filters_candidates_like_a_short_one() {
+    use fujo::value;
+    let candidates = &["--", "--unknown", "-", "-x", "plain", "more"];
+    let app = cli("demo").completions().command(
+        command("take")
+            .flag(
+                flag::array("items", value::string())
+                    .variadic()
+                    .complete(fixed(candidates)),
+            )
+            .flag(
+                flag::array("raw", value::string())
+                    .variadic()
+                    .allow_hyphen_values()
+                    .complete(fixed(candidates)),
+            ),
+    );
+    let later = (0, list(&["-", "plain", "more"]));
+    for flag in ["--items", "--raw"] {
+        // Only the first value may start with a dash, however many follow.
+        let mut words = vec!["take", flag, "--unknown"];
+        for length in 1..40 {
+            let line = [&words[..], &[""]].concat();
+            assert_eq!(ask(&app, &[], &line), later, "{flag} {length}");
+            let dashed = [&words[..], &["--un"]].concat();
+            assert_eq!(ask(&app, &[], &dashed), (1, vec![]), "{flag} {length}");
+            words.push("plain");
+        }
+        let inline = format!("{flag}=first");
+        let line = ["take", inline.as_str(), "second", "third", ""];
+        assert_eq!(ask(&app, &[], &line), later, "{flag}");
+    }
+}

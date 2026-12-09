@@ -67,9 +67,9 @@ struct Position<'a> {
     after_separator: bool,
     /// The flag whose value the cursor word would be.
     pending: Option<&'a InputSchema>,
-    /// The pending flag's word and the values it has taken, when it was
-    /// written in the long form of a variadic flag. Any other pending flag
-    /// takes one value.
+    /// The pending flag's word and the first value it has taken, when it was
+    /// written in the long form of a variadic flag. Later values do not
+    /// change what it takes next. Any other pending flag takes one value.
     run: Vec<OsString>,
     /// Flags typed so far and whether they are switched on.
     active: BTreeMap<String, bool>,
@@ -444,7 +444,7 @@ fn position<'a>(
         if !negated && last && awaits_value {
             position.pending = Some(flag);
             if run {
-                position.run = raw[index..].to_vec();
+                position.run = raw[index..].iter().take(2).cloned().collect();
             }
         }
         index += 1 + taken;
