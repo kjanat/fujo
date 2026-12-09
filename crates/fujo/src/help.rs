@@ -428,9 +428,18 @@ pub fn command_help(
             .help_topics
             .iter()
             .map(|topic| {
+                let grouped = |input: &InputSchema| input.group.as_deref() == Some(&topic.group);
                 Row::new(
                     format!("--help={}", topic.name),
-                    format!("Show {} options", topic.group),
+                    format!(
+                        "Show {} {}",
+                        topic.group,
+                        if command.flags.iter().any(grouped) {
+                            "options"
+                        } else {
+                            "arguments"
+                        }
+                    ),
                 )
             })
             .collect();
@@ -464,7 +473,8 @@ pub fn command_help(
     }
     text
 }
-/// Help for one flag group of a command, including its advanced flags.
+/// Help for one input group of a command: its arguments, then its flags,
+/// advanced ones included.
 ///
 /// ```
 /// use fujo::command::CommandSchema;
@@ -489,11 +499,24 @@ pub fn topic_help(
         show_advanced: true,
         ..options.clone()
     };
+    let grouped = |input: &&InputSchema| input.group.as_deref() == Some(group);
     let flags: Vec<_> = ordered_flags(command, &options)
         .into_iter()
-        .filter(|flag| flag.group.as_deref() == Some(group))
+        .filter(grouped)
         .collect();
     let mut text = String::new();
+    entries(
+        &mut text,
+        &format!("{group} arguments"),
+        command
+            .args
+            .iter()
+            .filter(|arg| arg.accepts_argv() && !arg.hidden)
+            .filter(grouped)
+            .map(|arg| input_row(arg.name.clone(), arg, &options))
+            .collect(),
+        options.width,
+    );
     entries(
         &mut text,
         &format!("{group} options"),

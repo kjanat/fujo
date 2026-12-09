@@ -1781,3 +1781,44 @@ fn a_session_answers_one_question_at_a_time() {
     assert_eq!(error.code, "PROMPT_UNSUPPORTED");
     assert_eq!(error.message, "Hidden password input is unavailable");
 }
+
+// --- Help fixes
+
+#[test]
+fn a_help_topic_lists_the_arguments_of_its_group() {
+    let topic = |command: Command, name: &str| run(command, &[&format!("--help={name}")]).stdout;
+    // A group of arguments alone is a valid topic.
+    assert_eq!(
+        topic(grouped().help_topic("input", "Input"), "input"),
+        "\
+Input arguments:
+  root  Project root [required]
+"
+    );
+    // Arguments come before the flags of the same group, as on the full page.
+    let mixed = grouped()
+        .arg(
+            arg::string("shard")
+                .optional()
+                .group("Runners")
+                .describe("Shard to run"),
+        )
+        .arg(arg::string("seed").optional().group("Runners").hidden())
+        .arg(
+            arg::string("plan")
+                .optional()
+                .group("Runners")
+                .stdin_with(StdinBinding::stdin_only()),
+        );
+    assert_eq!(
+        topic(mixed, "runners"),
+        "\
+Runners arguments:
+  shard  Shard to run
+
+Runners options:
+  --isolate       One process per checker [default: false]
+  --jobs <value>  Parallel jobs
+"
+    );
+}
