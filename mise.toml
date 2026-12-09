@@ -1,13 +1,16 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 #:tombi toml-version = "v1.1.0"
 
-[tools]
-"github:kjanat/runner" = "0.28.0"
-powershell             = "7.7.1"
+[tools]  # tombi: format.rules.table-keys-order = "ascending"
+kprint     = "0.65.0"
+powershell = "7.7.1"
+runner-run = "0.28.0"
+tombi      = "latest"
 
-[tools."github:kjanat/kprint"]
-version = "0.64.1"
-depends = ["github:tombi-toml/tombi"]
+[tool_alias]  # tombi: format.rules.table-keys-order = "ascending"
+kprint     = "github:kjanat/kprint[auto_update=true]"
+runner-run = "github:kjanat/runner[auto_update=true]"
 
-[settings]
+[settings]  # tombi: format.rules.table-keys-order = "ascending"
+experimental        = true
 minimum_release_age = "0s"
