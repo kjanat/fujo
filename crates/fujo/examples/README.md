@@ -216,7 +216,7 @@ with `us` and `eu` choices. It also reads `DEPLOY_REGION` or `deploy.region`.
 cargo run -p fujo --example repo -- log --help
 cargo run -p fujo --example repo -- log --help=range
 cargo run -p fujo --example repo -- log --path src tests --since 2026-01-01 --decorate false --grep -v -n 5
-cargo run -p fujo --example repo -- switch --create --detach topic
+cargo run -p fujo --example repo -- switch --create topic
 REPO_TOKEN=example-token cargo run -p fujo --example repo -- login
 REPO_BRANCHES="main dev" cargo run -p fujo --example repo -- __complete -- switch ""
 ```
@@ -229,8 +229,9 @@ and `--grep` accepts values that start with a dash. `--until` requires
 
 `switch` completes branch names by calling the program: the completer reads
 `REPO_BRANCHES` or falls back to three fixed names. `--create` conflicts with
-`--detach`, so completion stops offering one after the other. `--remote`
-suggests `origin` and `upstream` and accepts any name.
+`--detach`, so completion stops offering one after the other, and
+`switch --create --detach topic` fails with `CONFLICTING_FLAGS` and exit code 1.
+`--remote` suggests `origin` and `upstream` and accepts any name.
 
 `login` reads the `REPO_` namespace: `REPO_HOST` (an empty value counts as
 unset), `REPO_TOKEN`, and the counted family `REPO_MIRROR_COUNT`,
@@ -239,13 +240,17 @@ hidden prompt and then asks whether to remember the device. `-v` prints the
 version.
 
 Install completions to try the dynamic lookup. The `repo` binary must be on
-`PATH`:
+`PATH`. Run these from the workspace root:
 
 ```sh
 cargo build -p fujo --example repo
 PATH="$PWD/target/debug/examples:$PATH"
 source <(repo completions bash)
 ```
+
+The second line assumes Cargo's default target directory. If `CARGO_TARGET_DIR`
+or a `build.target-dir` setting moves it, or `build.target` adds a target triple
+to the path, put the directory that holds the built `repo` on `PATH` instead.
 
 ## Type and behavior checks
 
