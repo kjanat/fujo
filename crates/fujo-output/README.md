@@ -42,6 +42,7 @@ serialized values to stdout.
 
 `Output::table()` accepts JSON rows and `Column` definitions. Choose
 `TableFormat::Pretty`, `Csv`, `Tsv`, or `Json` for the output format.
+`TableFormat::Json` writes one compact line, even on a terminal.
 
 `Output::json()` indents and colors its output when stdout is a terminal. It
 writes one compact line when stdout is piped or in JSON mode. Activities follow

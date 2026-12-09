@@ -36,7 +36,7 @@ across five crates.
   transforms in plugins, a color option, and inspection without execution.
 - Output reports the terminal size, pretty-prints JSON when stdout is a
   terminal, draws concurrent activities, and finishes a spinner from a result.
-  JSON mode (`--json`) stays one compact line per value, even on a terminal.
+  JSON mode and `TableFormat::Json` stay one compact line, even on a terminal.
 - Prompts include hidden passwords, trim and empty-answer policies, selection
   bounds, an attempt limit, and questions asked from a handler.
 - Completions offer static suggestions, call the program for dynamic
