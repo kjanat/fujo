@@ -573,7 +573,9 @@ fn prepare_answer(input: &InputSchema, prompt: &Prompt, answer: Value) -> Prepar
         _ => prompt.prepare(answer),
     }
 }
-/// Name every source a missing required input could have come from.
+/// Name the sources a missing required input could have come from.
+///
+/// Only the first of several environment variables is named.
 fn required_hint(input: &InputSchema, prefix: Option<&str>) -> String {
     let name = input.display_name();
     let flag = input.surface == Surface::Flag;

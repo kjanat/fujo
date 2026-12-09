@@ -491,10 +491,20 @@ answers. Scripted prompts retry until their answers run out, then fall back.
 Prompt defaults bypass the answer validator. Cancellation exits with code 130.
 
 `Prompt::password(...)` hides typed text, keeps the answer exactly as typed, and
-marks the input sensitive. Text prompts trim answers unless `.trim(false)`.
+marks the input sensitive. A password prompt returned by `.interactive()` marks
+its input sensitive for that run. A custom `PromptEngine` receives password
+prompts only when its `supports_hidden()` returns `true`. Otherwise the prompt
+fails with `PROMPT_UNSUPPORTED`. Text prompts trim answers unless `.trim(false)`.
 `.empty(EmptyAnswer::Accept)` keeps a blank answer and `EmptyAnswer::Retry`
 asks again. `Prompt::multiselect(...).min(1).max(2)` bounds a selection. A
-prompt fails with `PROMPT_INVALID` after ten rejected answers.
+prompt stops after ten rejected answers. A password prompt or a handler question
+then fails with `PROMPT_INVALID`. Any other input prompt falls back to the
+input's default or missing-value handling.
+
+A scripted or custom engine can answer an input prompt with a value in the
+input's own type, such as a number. A prompt validator accepts only text. Text
+that answers a multiselect prompt for an `array` input splits like its
+environment value.
 
 Handlers ask follow-up questions with `ctx.ask(&prompt)`:
 

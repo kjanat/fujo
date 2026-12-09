@@ -134,7 +134,12 @@ Fujo also differs in behavior:
 - Help keeps Fujo's layout. Groups, topics, details, and constraints appear as
   sections of that layout, so text differs from DreamCLI's.
 - A missing required input reports `Required --name is missing`. The suggestion
-  lists the sources that can supply it, as DreamCLI's does.
+  lists the kinds of source that can supply it, as DreamCLI's does. It names
+  only the first of several environment variables: for `.env("A").env("B")`
+  it says `set A`, although either variable supplies the value.
+- A custom prompt engine is asked a password prompt only when its
+  `supports_hidden()` returns `true`. DreamCLI passes password prompts to any
+  custom engine.
 - The terminal size is read once when a run starts. Concurrent activities do
   not follow later resizes, and print static lines when the size is unknown.
 - Completion scripts do not complete `--help=<topic>` values.
