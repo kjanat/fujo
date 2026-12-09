@@ -41,8 +41,26 @@ Write the returned script to a file and load it through your shell's completion
 configuration. Choose `Shell::Zsh`, `Shell::Fish`, or `Shell::PowerShell` for
 those shells.
 
-Schemas describe commands, flags, aliases, value choices, and paths.
+Schemas describe commands, flags, aliases, value choices, suggestions, and paths.
 The generator uses that metadata to complete arguments for the current command.
+Scripts follow variadic flags and separate boolean values, and leave out
+stdin-only inputs.
+
+## Dynamic candidates
+
+When a schema declares a completer or a constraint that excludes inputs, the
+script calls the program before using its static completions:
+
+```text
+<program> __complete [--value-only | --blocked-flags] -- <words...>
+```
+
+The last word is the one being completed. The program prints one candidate per
+line and exits with status 0. Status 1, or a missing program, selects the static
+completions. `--value-only` strips a `--flag=` prefix from candidates, and
+`--blocked-flags` asks for the names of flags the current words rule out.
+`ProgramSchema::has_dynamic_completion()` reports whether a script contains
+this call. Fujo applications answer these requests automatically.
 
 ## Match your parser
 

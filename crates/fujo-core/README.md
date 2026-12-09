@@ -43,6 +43,15 @@ and defaults, in that order. Pass source data through `ResolveOptions`.
 The resolver reads the environment map you supply. Inject a `PromptEngine` or
 `FileSystem` when resolution needs prompts or filesystem checks.
 
+Flags can be variadic, take a separate boolean value, or accept values that
+start with a dash. Environment bindings support a prefix in
+`ResolveOptions::env_prefix`, derived and absolute names, empty-as-missing
+values, and `IndexedEnv` families. `Parsed::context()` reports each flag's
+occurrences.
+
+`CommandSchema::constraint()` declares `Constraint` relationships between
+inputs. `resolve::check_constraints()` applies them to resolved values.
+
 `Resolved::get()` returns owned values. `get_ref()` borrows values and supports
 types without `Clone`. `Resolved::sources` records each value's source.
 

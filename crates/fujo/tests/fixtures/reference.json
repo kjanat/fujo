@@ -2504,6 +2504,1367 @@
 					}
 				}
 			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--path",
+				"src",
+				"tests",
+				"docs"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"path": [
+						"src",
+						"tests",
+						"docs"
+					],
+					"color": true,
+					"dryRun": false
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"path": {
+							"stage": "cli"
+						},
+						"color": {
+							"stage": "default"
+						},
+						"dryRun": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--path",
+				"src",
+				"tests",
+				"--grep",
+				"x",
+				"target"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"path": [
+						"src",
+						"tests"
+					],
+					"grep": "x",
+					"color": true,
+					"dryRun": false
+				},
+				"args": {
+					"target": "target"
+				},
+				"sources": {
+					"flags": {
+						"path": {
+							"stage": "cli"
+						},
+						"grep": {
+							"stage": "cli"
+						},
+						"color": {
+							"stage": "default"
+						},
+						"dryRun": {
+							"stage": "default"
+						}
+					},
+					"args": {
+						"target": {
+							"stage": "cli"
+						}
+					}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--path",
+				"src",
+				"--",
+				"target"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"path": [
+						"src"
+					],
+					"color": true,
+					"dryRun": false
+				},
+				"args": {
+					"target": "target"
+				},
+				"sources": {
+					"flags": {
+						"path": {
+							"stage": "cli"
+						},
+						"color": {
+							"stage": "default"
+						},
+						"dryRun": {
+							"stage": "default"
+						}
+					},
+					"args": {
+						"target": {
+							"stage": "cli"
+						}
+					}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--path=src",
+				"target"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"path": [
+						"src",
+						"target"
+					],
+					"color": true,
+					"dryRun": false
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"path": {
+							"stage": "cli"
+						},
+						"color": {
+							"stage": "default"
+						},
+						"dryRun": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"-p",
+				"src",
+				"target"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"path": [
+						"src"
+					],
+					"color": true,
+					"dryRun": false
+				},
+				"args": {
+					"target": "target"
+				},
+				"sources": {
+					"flags": {
+						"path": {
+							"stage": "cli"
+						},
+						"color": {
+							"stage": "default"
+						},
+						"dryRun": {
+							"stage": "default"
+						}
+					},
+					"args": {
+						"target": {
+							"stage": "cli"
+						}
+					}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--path",
+				"a",
+				"b",
+				"--path",
+				"c"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"path": [
+						"a",
+						"b",
+						"c"
+					],
+					"color": true,
+					"dryRun": false
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"path": {
+							"stage": "cli"
+						},
+						"color": {
+							"stage": "default"
+						},
+						"dryRun": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--path"
+			],
+			"options": {},
+			"error": {
+				"code": "MISSING_VALUE",
+				"exitCode": 2
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--color",
+				"false",
+				"target"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"color": false,
+					"path": [],
+					"dryRun": false
+				},
+				"args": {
+					"target": "target"
+				},
+				"sources": {
+					"flags": {
+						"color": {
+							"stage": "cli"
+						},
+						"path": {
+							"stage": "default"
+						},
+						"dryRun": {
+							"stage": "default"
+						}
+					},
+					"args": {
+						"target": {
+							"stage": "cli"
+						}
+					}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--color",
+				"no"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"color": true,
+					"path": [],
+					"dryRun": false
+				},
+				"args": {
+					"target": "no"
+				},
+				"sources": {
+					"flags": {
+						"color": {
+							"stage": "cli"
+						},
+						"path": {
+							"stage": "default"
+						},
+						"dryRun": {
+							"stage": "default"
+						}
+					},
+					"args": {
+						"target": {
+							"stage": "cli"
+						}
+					}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--color",
+				"0",
+				"--color",
+				"on"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"color": true,
+					"path": [],
+					"dryRun": false
+				},
+				"args": {
+					"target": "on"
+				},
+				"sources": {
+					"flags": {
+						"color": {
+							"stage": "cli"
+						},
+						"path": {
+							"stage": "default"
+						},
+						"dryRun": {
+							"stage": "default"
+						}
+					},
+					"args": {
+						"target": {
+							"stage": "cli"
+						}
+					}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--color",
+				"target"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"color": true,
+					"path": [],
+					"dryRun": false
+				},
+				"args": {
+					"target": "target"
+				},
+				"sources": {
+					"flags": {
+						"color": {
+							"stage": "cli"
+						},
+						"path": {
+							"stage": "default"
+						},
+						"dryRun": {
+							"stage": "default"
+						}
+					},
+					"args": {
+						"target": {
+							"stage": "cli"
+						}
+					}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--color"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"color": true,
+					"path": [],
+					"dryRun": false
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"color": {
+							"stage": "cli"
+						},
+						"path": {
+							"stage": "default"
+						},
+						"dryRun": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--color=false"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"color": false,
+					"path": [],
+					"dryRun": false
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"color": {
+							"stage": "cli"
+						},
+						"path": {
+							"stage": "default"
+						},
+						"dryRun": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--grep",
+				"--help"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"grep": "--help",
+					"path": [],
+					"color": true,
+					"dryRun": false
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"grep": {
+							"stage": "cli"
+						},
+						"path": {
+							"stage": "default"
+						},
+						"color": {
+							"stage": "default"
+						},
+						"dryRun": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--grep",
+				"-v",
+				"target"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"grep": "-v",
+					"path": [],
+					"color": true,
+					"dryRun": false
+				},
+				"args": {
+					"target": "target"
+				},
+				"sources": {
+					"flags": {
+						"grep": {
+							"stage": "cli"
+						},
+						"path": {
+							"stage": "default"
+						},
+						"color": {
+							"stage": "default"
+						},
+						"dryRun": {
+							"stage": "default"
+						}
+					},
+					"args": {
+						"target": {
+							"stage": "cli"
+						}
+					}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--grep",
+				"--"
+			],
+			"options": {},
+			"error": {
+				"code": "MISSING_VALUE",
+				"exitCode": 2
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--grep"
+			],
+			"options": {},
+			"error": {
+				"code": "MISSING_VALUE",
+				"exitCode": 2
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--level",
+				"-3"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"level": -3,
+					"path": [],
+					"color": true,
+					"dryRun": false
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"level": {
+							"stage": "cli"
+						},
+						"path": {
+							"stage": "default"
+						},
+						"color": {
+							"stage": "default"
+						},
+						"dryRun": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--level",
+				"-x"
+			],
+			"options": {},
+			"error": {
+				"code": "INVALID_VALUE",
+				"exitCode": 2
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--dry-run"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"dryRun": true,
+					"path": [],
+					"color": true
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"dryRun": {
+							"stage": "cli"
+						},
+						"path": {
+							"stage": "default"
+						},
+						"color": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--no-dry-run"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"dryRun": false,
+					"path": [],
+					"color": true
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"dryRun": {
+							"stage": "cli"
+						},
+						"path": {
+							"stage": "default"
+						},
+						"color": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--dryRun"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"dryRun": true,
+					"path": [],
+					"color": true
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"dryRun": {
+							"stage": "cli"
+						},
+						"path": {
+							"stage": "default"
+						},
+						"color": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--noDryRun"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"dryRun": false,
+					"path": [],
+					"color": true
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"dryRun": {
+							"stage": "cli"
+						},
+						"path": {
+							"stage": "default"
+						},
+						"color": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--no-dryRun"
+			],
+			"options": {},
+			"expected": {
+				"flags": {
+					"dryRun": false,
+					"path": [],
+					"color": true
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"dryRun": {
+							"stage": "cli"
+						},
+						"path": {
+							"stage": "default"
+						},
+						"color": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "spread",
+			"argv": [
+				"--no-color"
+			],
+			"options": {},
+			"error": {
+				"code": "UNKNOWN_FLAG",
+				"exitCode": 2
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"env": {
+					"HOST": ""
+				}
+			},
+			"expected": {
+				"flags": {
+					"host": "localhost",
+					"mirror": [],
+					"weight": []
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"host": {
+							"stage": "default"
+						},
+						"mirror": {
+							"stage": "default"
+						},
+						"weight": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"env": {
+					"HOST": ""
+				},
+				"config": {
+					"host": "configured"
+				}
+			},
+			"expected": {
+				"flags": {
+					"host": "configured",
+					"mirror": [],
+					"weight": []
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"host": {
+							"stage": "config",
+							"configPath": "host"
+						},
+						"mirror": {
+							"stage": "default"
+						},
+						"weight": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"env": {
+					"HOST": "example.test"
+				},
+				"config": {
+					"host": "configured"
+				}
+			},
+			"expected": {
+				"flags": {
+					"host": "example.test",
+					"mirror": [],
+					"weight": []
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"host": {
+							"stage": "env",
+							"envVar": "HOST"
+						},
+						"mirror": {
+							"stage": "default"
+						},
+						"weight": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"env": {
+					"API_TOKEN": "secret",
+					"HOME": "/root"
+				}
+			},
+			"expected": {
+				"flags": {
+					"apiToken": "secret",
+					"home": "/root",
+					"host": "localhost",
+					"mirror": [],
+					"weight": []
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"apiToken": {
+							"stage": "env",
+							"envVar": "API_TOKEN"
+						},
+						"home": {
+							"stage": "env",
+							"envVar": "HOME"
+						},
+						"host": {
+							"stage": "default"
+						},
+						"mirror": {
+							"stage": "default"
+						},
+						"weight": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"env": {
+					"API_TOKEN": ""
+				}
+			},
+			"expected": {
+				"flags": {
+					"apiToken": "",
+					"host": "localhost",
+					"mirror": [],
+					"weight": []
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"apiToken": {
+							"stage": "env",
+							"envVar": "API_TOKEN"
+						},
+						"host": {
+							"stage": "default"
+						},
+						"mirror": {
+							"stage": "default"
+						},
+						"weight": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"envPrefix": "APP_",
+				"env": {
+					"APP_HOST": "a",
+					"APP_API_TOKEN": "b",
+					"APP_HOME": "c",
+					"HOME": "d"
+				}
+			},
+			"expected": {
+				"flags": {
+					"host": "a",
+					"apiToken": "b",
+					"home": "d",
+					"mirror": [],
+					"weight": []
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"host": {
+							"stage": "env",
+							"envVar": "APP_HOST"
+						},
+						"apiToken": {
+							"stage": "env",
+							"envVar": "APP_API_TOKEN"
+						},
+						"home": {
+							"stage": "env",
+							"envVar": "HOME"
+						},
+						"mirror": {
+							"stage": "default"
+						},
+						"weight": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"envPrefix": "APP_",
+				"env": {
+					"HOST": "a",
+					"API_TOKEN": "b"
+				}
+			},
+			"expected": {
+				"flags": {
+					"host": "localhost",
+					"mirror": [],
+					"weight": []
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"host": {
+							"stage": "default"
+						},
+						"mirror": {
+							"stage": "default"
+						},
+						"weight": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"env": {
+					"MIRROR_COUNT": "2",
+					"MIRROR_0": "a",
+					"MIRROR_1": "b"
+				}
+			},
+			"expected": {
+				"flags": {
+					"mirror": [
+						"a",
+						"b"
+					],
+					"host": "localhost",
+					"weight": []
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"mirror": {
+							"stage": "env",
+							"via": "indexed",
+							"count": "MIRROR_COUNT",
+							"envVars": [
+								"MIRROR_0",
+								"MIRROR_1"
+							]
+						},
+						"host": {
+							"stage": "default"
+						},
+						"weight": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"env": {
+					"MIRROR_COUNT": "0"
+				}
+			},
+			"expected": {
+				"flags": {
+					"mirror": [],
+					"host": "localhost",
+					"weight": []
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"mirror": {
+							"stage": "env",
+							"via": "indexed",
+							"count": "MIRROR_COUNT",
+							"envVars": []
+						},
+						"host": {
+							"stage": "default"
+						},
+						"weight": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"env": {
+					"MIRROR_COUNT": ""
+				},
+				"config": {
+					"mirrors": [
+						"c"
+					]
+				}
+			},
+			"expected": {
+				"flags": {
+					"mirror": [
+						"c"
+					],
+					"host": "localhost",
+					"weight": []
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"mirror": {
+							"stage": "config",
+							"configPath": "mirrors"
+						},
+						"host": {
+							"stage": "default"
+						},
+						"weight": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"env": {
+					"MIRROR_COUNT": "2",
+					"MIRROR_0": "a"
+				}
+			},
+			"error": {
+				"code": "CONSTRAINT_VIOLATED",
+				"exitCode": 2
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"env": {
+					"MIRROR_COUNT": "two"
+				}
+			},
+			"error": {
+				"code": "TYPE_MISMATCH",
+				"exitCode": 2
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"env": {
+					"MIRROR_COUNT": "-1"
+				}
+			},
+			"error": {
+				"code": "TYPE_MISMATCH",
+				"exitCode": 2
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"env": {
+					"MIRROR_COUNT": "01",
+					"MIRROR_0": "a"
+				}
+			},
+			"error": {
+				"code": "TYPE_MISMATCH",
+				"exitCode": 2
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"env": {
+					"MIRROR_COUNT": "1",
+					"MIRROR_0": ""
+				}
+			},
+			"expected": {
+				"flags": {
+					"mirror": [
+						""
+					],
+					"host": "localhost",
+					"weight": []
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"mirror": {
+							"stage": "env",
+							"via": "indexed",
+							"count": "MIRROR_COUNT",
+							"envVars": [
+								"MIRROR_0"
+							]
+						},
+						"host": {
+							"stage": "default"
+						},
+						"weight": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [
+				"--mirror",
+				"cli"
+			],
+			"options": {
+				"env": {
+					"MIRROR_COUNT": "1",
+					"MIRROR_0": "a"
+				}
+			},
+			"expected": {
+				"flags": {
+					"mirror": [
+						"cli"
+					],
+					"host": "localhost",
+					"weight": []
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"mirror": {
+							"stage": "cli"
+						},
+						"host": {
+							"stage": "default"
+						},
+						"weight": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"envPrefix": "APP_",
+				"env": {
+					"APP_MIRROR_COUNT": "1",
+					"APP_MIRROR_0": "a",
+					"MIRROR_COUNT": "2"
+				}
+			},
+			"expected": {
+				"flags": {
+					"mirror": [
+						"a"
+					],
+					"host": "localhost",
+					"weight": []
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"mirror": {
+							"stage": "env",
+							"via": "indexed",
+							"count": "APP_MIRROR_COUNT",
+							"envVars": [
+								"APP_MIRROR_0"
+							]
+						},
+						"host": {
+							"stage": "default"
+						},
+						"weight": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"env": {
+					"WEIGHT_COUNT": "2",
+					"WEIGHT_0": "1",
+					"WEIGHT_1": "2.5"
+				}
+			},
+			"expected": {
+				"flags": {
+					"weight": [
+						1,
+						2.5
+					],
+					"host": "localhost",
+					"mirror": []
+				},
+				"args": {},
+				"sources": {
+					"flags": {
+						"weight": {
+							"stage": "env",
+							"via": "indexed",
+							"count": "WEIGHT_COUNT",
+							"envVars": [
+								"WEIGHT_0",
+								"WEIGHT_1"
+							]
+						},
+						"host": {
+							"stage": "default"
+						},
+						"mirror": {
+							"stage": "default"
+						}
+					},
+					"args": {}
+				}
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"env": {
+					"WEIGHT_COUNT": "1",
+					"WEIGHT_0": "heavy"
+				}
+			},
+			"error": {
+				"code": "TYPE_MISMATCH",
+				"exitCode": 2
+			}
+		},
+		{
+			"schema": "environment",
+			"argv": [],
+			"options": {
+				"env": {
+					"WEIGHT_COUNT": ""
+				}
+			},
+			"error": {
+				"code": "TYPE_MISMATCH",
+				"exitCode": 2
+			}
 		}
 	]
 }

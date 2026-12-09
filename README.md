@@ -66,6 +66,34 @@ Enable each source on the input declaration. `ctx.sources()` records which sourc
 supplied each value. `was_explicit()` distinguishes supplied values from defaults.
 Fujo reports missing and invalid inputs together.
 
+### Environment variables
+
+```rust
+use fujo::{Cli, flag, value};
+use fujo::schema::IndexedEnv;
+
+let host = flag::string("host").env("HOST").env_empty_as_missing();
+let token = flag::string("api-token").env_derived();
+let home = flag::path("home").env("HOME").env_absolute();
+let mirrors = flag::array("mirror", value::string())
+    .env_indexed(IndexedEnv::values("MIRROR_COUNT", "MIRROR_{index}"));
+let app = Cli::new("acme").env_prefix();
+```
+
+`Cli::env_prefix()` derives a namespace from the program name, so `acme` reads
+`ACME_HOST`. `env_prefix_as("ACME_")` sets one verbatim. `.env_derived()` names
+the variable after the input: `api-token` reads `ACME_API_TOKEN`.
+`.env_absolute()` reads a variable the CLI does not own exactly as written.
+Help and missing-input hints show the concrete variable names.
+
+An empty variable counts as a value. `.env_empty_as_missing()` skips it, so
+configuration, prompts, and defaults still apply.
+
+`IndexedEnv::values` reads a counted family as one list: `MIRROR_COUNT=2`,
+`MIRROR_0`, and `MIRROR_1`. `IndexedEnv::records` reads one variable per field
+into a custom input. An unset count supplies nothing. A count of `0` supplies
+an empty list. A malformed count or a missing member fails resolution.
+
 ## Install
 
 Add Fujo from crates.io:
@@ -420,6 +448,34 @@ Custom types can provide `.encode_json(|value| ...)` and
 the default while preserving its exported value. Calling `.default()` again
 resets that display setting.
 
+### Flag shapes
+
+```rust
+use fujo::{flag, value};
+use fujo::schema::StdinBinding;
+
+let paths = flag::array("path", value::string()).variadic();
+let color = flag::boolean("color").separate_value().default(true);
+let pattern = flag::string("grep").allow_hyphen_values();
+let body = flag::string("body").stdin_with(StdinBinding::stdin_only());
+```
+
+| Declaration              | Accepts                                                         |
+| ------------------------ | --------------------------------------------------------------- |
+| `.variadic()`            | `--path a b c`, until the next flag or `--`                     |
+| `.separate_value()`      | `--color false` as well as `--color` and `--color=false`        |
+| `.allow_hyphen_values()` | `--grep --help` and `--grep -v` as values                       |
+| `.negatable()`           | `--no-dry-run`, `--noDryRun`, and `--no-dryRun` for `dryRun`    |
+| `stdin_only()`           | piped input only; the flag has no spelling, help, or completion |
+
+A variadic flag takes one value from `-p src` and `--path=src`; only the
+separate long form collects several. A separate boolean value must be a
+boolean literal, so `--color target` leaves `target` positional.
+
+`ctx.parse.flag("verbose")` reports how a flag was written: whether it was
+present, how often, and the spelling, position, and negation of each
+occurrence. Plugins can attach metadata to the same record.
+
 ## Resolve values
 
 `.interactive()` callbacks receive values resolved through the configuration
@@ -433,6 +489,31 @@ Blank confirmation uses its configured default, or `true`.
 `Prompt::input(...).validate(...)` checks answers. Terminal prompts retry invalid
 answers. Scripted prompts retry until their answers run out, then fall back.
 Prompt defaults bypass the answer validator. Cancellation exits with code 130.
+
+`Prompt::password(...)` hides typed text, keeps the answer exactly as typed, and
+marks the input sensitive. Text prompts trim answers unless `.trim(false)`.
+`.empty(EmptyAnswer::Accept)` keeps a blank answer and `EmptyAnswer::Retry`
+asks again. `Prompt::multiselect(...).min(1).max(2)` bounds a selection. A
+prompt fails with `PROMPT_INVALID` after ten rejected answers.
+
+Handlers ask follow-up questions with `ctx.ask(&prompt)`:
+
+```rust
+use fujo::{Command, prompt::Prompt};
+
+let login = Command::new("login").inputs(()).action(|ctx, (), ()| {
+    let code: String = ctx.ask(&Prompt::password("Code"))?;
+    if ctx.interactive() && ctx.ask(&Prompt::confirm("Remember this device?"))? {
+        ctx.out.info("Device saved");
+    }
+    ctx.out.log(format!("Signed in with a {}-digit code", code.len()));
+    Ok(())
+});
+```
+
+Answers do not change resolved inputs or their sources. Without a terminal or
+an injected prompter, `ask` fails with `PROMPT_UNAVAILABLE`;
+`ctx.interactive()` reports whether a person can answer.
 
 `.stdin()` reads piped input for a missing value or an explicit `-`. An explicit
 `-` keeps CLI precedence while recording stdin as the byte source. Fujo reads
@@ -538,6 +619,17 @@ item count on each update. Logs and tables clear the activity line while they
 print, then restore it. Completing or dropping a spinner stops and joins its
 timer. Piped output and JSON or quiet mode suppress activities.
 
+`ctx.out.json(...)` indents and colors JSON in a terminal and writes one compact
+line when piped or in JSON mode. Color follows `RunOptions.color`, then
+`NO_COLOR` and `FORCE_COLOR`, then whether stdout is a terminal.
+`ctx.out.terminal_size()` returns the columns and rows read when the run started.
+
+`spinner_with` and `progress_with` take `ActivityOptions::concurrent()` to draw
+several activities as a block, one line each, limited to the terminal height.
+Without a known terminal size, each concurrent activity prints its label once.
+`Spinner::wrap` and `wrap_future` run work and finish the spinner from its
+result; `settle` does the same for a result you already hold.
+
 Output capture stores messages and completion lines without animation frames or
 cursor controls. `events()` records activity creation, updates, and completion.
 Capture-only output starts no timer. Writer errors reach the run result.
@@ -555,6 +647,31 @@ sources. Help and completions use kebab-case names only when the parser accepts
 them. `RunOptions.help` selects alphabetical or declaration order;
 `HelpOptions::sort_flags` accepts a custom comparator.
 
+Help can be organized on the command:
+
+```rust
+use fujo::{Command, flag};
+
+let check = Command::new("check")
+    .describe("Check the project")
+    .details("Runs every configured checker.\nUse --jobs to bound parallelism.")
+    .flag(flag::parse::<u16>("jobs").group("Runners").describe("Parallel jobs"))
+    .flag(flag::boolean("isolate").group("Runners").advanced())
+    .flag(flag::boolean("trace").advanced())
+    .help_topic("runners", "Runners");
+```
+
+`.group(...)` lists an input under its own heading. Groups appear in
+declaration order unless `HelpOptions::group_order` names them first.
+`.advanced()` hides a flag from `--help` and shows it in `--help=all`.
+`.help_topic("runners", "Runners")` adds `--help=runners`, which prints that
+group alone. `.details(...)` adds paragraphs below the description. Flags with
+choices list them on their help line. `HelpOptions::flag_spelling` selects
+kebab-case or declared spellings, and `command_header(true)` prints the command
+path first. Set CLI-wide help options with `Cli::help(...)`.
+
+`Cli::version_alias('v')` replaces `-V` as the short version flag.
+
 Enable `.completions()` to add a command and flag:
 
 ```console
@@ -568,8 +685,9 @@ and fall back to Bash. Applications can call
 `completion::generate(app.schema(), Shell::Bash)` directly.
 
 Choices complete their declared values. Paths complete file names. Free-text
-inputs provide no suggestions. After `--`, completion treats words as arguments.
-Bash scripts support Bash 3.2 and newer, including path completion.
+inputs provide no suggestions. `.suggestions(["origin", "upstream"])` offers
+values without restricting what the parser accepts. After `--`, completion
+treats words as arguments. Bash scripts support Bash 3.2 and newer, including path completion.
 Zsh scripts work when sourced or installed as `_mycli` in `fpath`.
 
 PowerShell completes paths, including `--config=PATH`. Some versions, including
@@ -577,6 +695,34 @@ PowerShell completes paths, including `--config=PATH`. Some versions, including
 nonempty text and unmatched choices unchanged; empty free-text input may fall
 back to file completion. The script detects support for empty results and uses
 it to suppress that fallback where possible.
+
+### Dynamic completion
+
+```rust
+use fujo::{Cli, Command, arg};
+
+let branch = arg::string("branch").complete(|request| {
+    let branches = ["main", "next", "release/1.0"];
+    Ok(branches.into_iter().filter(|name| name.starts_with(request.prefix))
+        .map(String::from).collect())
+});
+let app = Cli::new("repo")
+    .completions()
+    .command(Command::new("switch").inputs(branch).action(|_, _, ()| Ok(())));
+```
+
+A completer receives the typed prefix, the command path, the input name, the
+preceding words, and the shell's environment. Generated scripts call
+`repo __complete -- <words>` while the user types, so the program must be on
+`PATH`. The request runs no action, middleware, prompt, stdin read, or
+configuration discovery. Exit status 1 tells the script to use its static
+completions, which also happens when the program is missing.
+
+Scripts contain this call only when a program declares a completer or a
+constraint that excludes inputs. With such constraints, `--create` no longer
+offers a conflicting `--detach`. `Cli::complete(...)` answers a request
+in-process for tests, and `Cli::inspect` reports one as
+`Inspection::DynamicCompletion`.
 
 ### Completion-only use
 
@@ -681,6 +827,38 @@ defaults do not. Aliases resolve to the same canonical input. Relationships are
 available in schema metadata and work with typed and dynamic commands. Invalid
 or unregistered relationship targets fail schema validation.
 
+`Constraint` declares relationships across several inputs on the command:
+
+```rust
+use fujo::{Command, flag};
+use fujo::command::{Constraint, Issue};
+
+let file = flag::path("file");
+let url = flag::string("url");
+let from = flag::parse::<u32>("from").default(1);
+let to = flag::parse::<u32>("to").default(10);
+let fetch = Command::new("fetch")
+    .constrain(Constraint::exactly_one((&file, &url)))
+    .inputs((file, url, from.clone(), to))
+    .check(move |(_, _, start, end)| {
+        if start > end { vec![Issue::at(&from, "must not exceed --to")] } else { vec![] }
+    })
+    .action(|_, _, ()| Ok(()));
+```
+
+| Constraint                 | Error code               |
+| -------------------------- | ------------------------ |
+| `conflicts(a, b)`          | `CONFLICTING_FLAGS`      |
+| `requires(a, b)`           | `MISSING_DEPENDENT_FLAG` |
+| `exactly_one((a, b, ...))` | `EXACTLY_ONE_REQUIRED`   |
+| `at_most_one((a, b, ...))` | `CONFLICTING_FLAGS`      |
+| `all_or_none((a, b, ...))` | `INCOMPLETE_INPUT_GROUP` |
+
+Constraints run after resolution, so environment and configuration values
+count. Defaults and `false` booleans do not. `.check(...)` receives every
+resolved value and returns issues, which fail the command with
+`COMMAND_VALIDATION_FAILED` before any stage or action runs.
+
 Native `run`, `run_os_with`, and their async counterparts preserve OS strings for
 path inputs, including non-UTF-8 Unix filenames. Text inputs require UTF-8.
 Non-Unicode paths remain native `PathBuf` values and have no default JSON
@@ -695,6 +873,8 @@ Unicode text; ordinary whole-path and variadic inputs preserve filenames.
 system directories for JSON configuration. `--config PATH` selects a file and
 appears in help and completions. Custom loaders take a parser closure and file
 extensions. `cargo_manifest!()` supplies Cargo package metadata at compile time.
+`ConfigSettings::no_config_flag()` adds `--no-config`, which skips discovery and
+rejects an explicit `--config`. Help requests never read configuration.
 
 At each project ancestor, Fujo checks `.mycli.json`, `mycli.config.json`, and
 `.config/mycli.json`, nearest first. User directories follow XDG, macOS
@@ -730,6 +910,36 @@ Inject `TestPrompter`, `FileSystem`, or a complete `Runtime` for other tests.
 `testkit::run_cli(&app, ...)` keeps the application's configuration.
 `run_command_with_builtins` lets command tests reclaim builtin names.
 
+`Cli::inspect(argv, options)` resolves an invocation without running it:
+
+```rust
+use fujo::cli::Inspection;
+use fujo::{Cli, Command, flag};
+
+let limit = flag::parse::<u32>("limit").default(20);
+let app = Cli::new("reports").command(
+    Command::new("export").inputs(limit.clone()).action(|ctx, limit, ()| {
+        ctx.out.log(format!("Exporting {limit} rows"));
+        Ok(())
+    }),
+);
+let Inspection::Match(found) = app.inspect(["export", "--limit", "5"], Default::default())
+else {
+    panic!("expected a match");
+};
+assert_eq!(found.path, ["export"]);
+assert_eq!(found.resolved.get(&limit).unwrap(), 5);
+assert_eq!(found.execute().stdout, "Exporting 5 rows\n");
+```
+
+Other variants report help, version, completion, and `--explain` requests, and
+dispatch or input errors. Inspection uses the injected sources only: it does
+not discover configuration, read the terminal, or print. `Match::execute` runs
+the command once with the inputs already resolved.
+
+`Plugin::transform_argv` rewrites a command's arguments after dispatch and
+before parsing, and can attach metadata that handlers read from `ctx.parse`.
+
 `Cli::definition()` exports schema metadata with `format: "fujo"` and `version: 1`.
 `json_schema::input_schema()` describes resolved values that have JSON
 representations. Custom Rust values appear in JSON exports when their codec
@@ -752,7 +962,9 @@ method is available only for directory checks.
 The [example CLI guide](crates/fujo/examples/README.md) lists commands and tests
 for each example. [manifest.rs](crates/fujo/examples/manifest.rs) combines named
 inputs, global flags, two commands, typed middleware, concurrent async work, and
-terminal output. See [CONTRIBUTING.md](CONTRIBUTING.md) for build and test commands.
+terminal output. [repo.rs](crates/fujo/examples/repo.rs) shows dynamic
+completion, constraints, grouped help, environment namespaces, and prompts.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for build and test commands.
 
 ## Workspace crates
 

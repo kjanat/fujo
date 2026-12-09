@@ -1504,6 +1504,7 @@ fn inspect_reports_every_other_outcome_without_output() {
     assert!(result.stderr.contains("--name conflicts with --first"));
 }
 
+#[cfg(feature = "completion")]
 #[test]
 fn inspect_reports_completion_requests() {
     let app = Cli::new("app")

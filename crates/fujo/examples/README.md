@@ -14,6 +14,7 @@ the same application and run it with injected inputs.
 | [manifest.rs](manifest.rs)       | Named inputs, shared pipelines, reusable middleware, and concurrent file hashing    |
 | [greet.rs](greet.rs)             | A positional argument, a boolean flag, and a repeat count                           |
 | [deploy.rs](deploy.rs)           | Enum choices, global flags, credentials, derived state, and nested commands         |
+| [repo.rs](repo.rs)               | Dynamic completion, constraints, grouped help, env namespaces, and prompts          |
 
 The planners simulate work and return plans. The manifest example writes a file
 selected by `--out`. The release and settings examples require `url`; Cargo lists
@@ -208,6 +209,43 @@ DEPLOY_TOKEN=example-token cargo run -p fujo --example deploy -- deploy prod --r
 `AUTH_REQUIRED` during derivation. The global `--region` flag parses a Rust enum
 with `us` and `eu` choices. It also reads `DEPLOY_REGION` or `deploy.region`.
 `db seed` runs without credentials. Both commands simulate deployment.
+
+## Repository tool
+
+```sh
+cargo run -p fujo --example repo -- log --help
+cargo run -p fujo --example repo -- log --help=range
+cargo run -p fujo --example repo -- log --path src tests --since 2026-01-01 --decorate false --grep -v -n 5
+cargo run -p fujo --example repo -- switch --create --detach topic
+REPO_TOKEN=example-token cargo run -p fujo --example repo -- login
+REPO_BRANCHES="main dev" cargo run -p fujo --example repo -- __complete -- switch ""
+```
+
+`log` groups `--since` and `--until` under Range and `--graph` and `--decorate`
+under Format, each with a help topic. `--raw` is advanced and appears only in
+`--help=all`. `--path` is variadic, `--decorate` takes a separate boolean value,
+and `--grep` accepts values that start with a dash. `--until` requires
+`--since`, and a check rejects a range that ends before it starts.
+
+`switch` completes branch names by calling the program: the completer reads
+`REPO_BRANCHES` or falls back to three fixed names. `--create` conflicts with
+`--detach`, so completion stops offering one after the other. `--remote`
+suggests `origin` and `upstream` and accepts any name.
+
+`login` reads the `REPO_` namespace: `REPO_HOST` (an empty value counts as
+unset), `REPO_TOKEN`, and the counted family `REPO_MIRROR_COUNT`,
+`REPO_MIRROR_0`, and so on. In a terminal it asks for a missing token with a
+hidden prompt and then asks whether to remember the device. `-v` prints the
+version.
+
+Install completions to try the dynamic lookup. The `repo` binary must be on
+`PATH`:
+
+```sh
+cargo build -p fujo --example repo
+PATH="$PWD/target/debug/examples:$PATH"
+source <(repo completions bash)
+```
 
 ## Type and behavior checks
 

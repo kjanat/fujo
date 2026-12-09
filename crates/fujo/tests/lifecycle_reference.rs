@@ -5,6 +5,7 @@ use fujo::Cli;
 use fujo::CliError;
 use fujo::Command;
 use fujo::RunOptions;
+use fujo::command::Constraint;
 use fujo::flag;
 use fujo::json;
 use fujo::output::ActivityEvent;
@@ -12,6 +13,59 @@ use fujo::prompt::Answer;
 use fujo::prompt::Prompt;
 use std::sync::Arc;
 use std::sync::Mutex;
+
+/// Runs one of the constraint cases: `demo` declares relations between its
+/// flags, and the fixture supplies argv and environment.
+fn constrained(case: &serde_json::Value) -> serde_json::Value {
+    let name = case["name"].as_str().unwrap();
+    let command = if name.starts_with("constraint-one-") {
+        let file = flag::string("file");
+        let url = flag::string("url").env("DEMO_URL");
+        Command::new("demo")
+            .constrain(Constraint::exactly_one((&file, &url)))
+            .inputs((file, url))
+            .action(|ctx, _, ()| {
+                ctx.out.log("ok");
+                Ok(())
+            })
+    } else {
+        let plain = flag::boolean("plain");
+        let yaml = flag::boolean("yaml");
+        let since = flag::string("since");
+        let until = flag::string("until");
+        let user = flag::string("user").env("DEMO_USER");
+        let password = flag::string("password");
+        let depth = flag::number("depth").default(1.0);
+        Command::new("demo")
+            .constrain(Constraint::conflicts(&plain, &yaml))
+            .constrain(Constraint::requires(&until, &since))
+            .constrain(Constraint::all_or_none((&user, &password)))
+            .constrain(Constraint::at_most_one((&plain, &depth)))
+            .inputs((plain, yaml, since, until, user, password, depth))
+            .action(|ctx, _, ()| {
+                ctx.out.log("ok");
+                Ok(())
+            })
+    };
+    let mut options = RunOptions::default();
+    for (variable, value) in case["env"].as_object().unwrap() {
+        options
+            .resolve
+            .env
+            .insert(variable.clone(), value.as_str().unwrap().to_owned());
+    }
+    let argv = case["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|word| word.as_str().unwrap().to_owned());
+    let result = Cli::new("demo").default(command).execute(argv, options);
+    json!({
+        "name": name, "argv": case["argv"], "env": case["env"], "trace": [],
+        "exitCode": result.exit_code, "code": result.error.map(|e| e.code),
+        "stdout": result.stdout, "starts": 0, "finishes": 0,
+    })
+}
 
 #[test]
 fn matches_typescript_lifecycle_contract() {
@@ -22,6 +76,10 @@ fn matches_typescript_lifecycle_contract() {
     assert_eq!(reference["sourceCommit"], parsing["sourceCommit"]);
     for expected in reference["fixtures"].as_array().unwrap() {
         let name = expected["name"].as_str().unwrap();
+        if name.starts_with("constraint-") {
+            assert_eq!(&constrained(expected), expected, "lifecycle case {name}");
+            continue;
+        }
         let trace = Arc::new(Mutex::new(Vec::<String>::new()));
         let mut options = RunOptions::default();
         let command = if name.starts_with("prompt-skip-") {

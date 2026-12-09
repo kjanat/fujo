@@ -43,6 +43,14 @@ serialized values to stdout.
 `Output::table()` accepts JSON rows and `Column` definitions. Choose
 `TableFormat::Pretty`, `Csv`, `Tsv`, or `Json` for the output format.
 
+`Output::json()` indents and colors its output in a terminal and writes one
+compact line otherwise. `terminal_size()` returns the size supplied in
+`OutputOptions`.
+
+`spinner_with()` and `progress_with()` accept `ActivityOptions::concurrent()`
+to draw several activities at once, one line each. `Spinner::wrap()`,
+`wrap_future()`, and `settle()` finish a spinner from a `Result`.
+
 Spinner and progress handles record activity events. `events()` returns those
 events, and `report()` returns both captured text and events. Handles finish when
 you complete them or drop them.

@@ -100,5 +100,56 @@ for (const required of [false, true]) {
 		finishes: 0,
 	});
 }
+const related = command('demo')
+	.flag('plain', flag.boolean())
+	.flag('yaml', flag.boolean())
+	.flag('since', flag.string())
+	.flag('until', flag.string())
+	.flag('user', flag.string().env('DEMO_USER'))
+	.flag('password', flag.string())
+	.flag('depth', flag.number().default(1))
+	.constrain(c => [
+		c.conflicts('plain', 'yaml'),
+		c.requires('until', 'since'),
+		c.allOrNone('user', 'password'),
+		c.atMostOne('plain', 'depth'),
+	])
+	.action(({ out }) => out.log('ok'));
+const picked = command('demo')
+	.flag('file', flag.string())
+	.flag('url', flag.string().env('DEMO_URL'))
+	.constrain(c => [c.exactlyOne('file', 'url')])
+	.action(({ out }) => out.log('ok'));
+const relations: [string, typeof related | typeof picked, string[], Record<string, string>?][] = [
+	['constraint-none', related, []],
+	['constraint-conflict', related, ['--plain', '--yaml']],
+	['constraint-conflict-false', related, ['--plain=false', '--yaml']],
+	['constraint-requires-missing', related, ['--until', 'x']],
+	['constraint-requires-met', related, ['--until', 'x', '--since', 'y']],
+	['constraint-group-partial', related, ['--user', 'a']],
+	['constraint-group-env', related, [], { DEMO_USER: 'a' }],
+	['constraint-group-env-met', related, ['--password', 'p'], { DEMO_USER: 'a' }],
+	['constraint-default-ignored', related, ['--plain']],
+	['constraint-most-one', related, ['--plain', '--depth', '2']],
+	['constraint-one-none', picked, []],
+	['constraint-one-both', picked, ['--file', 'a', '--url', 'b']],
+	['constraint-one-flag', picked, ['--file', 'a']],
+	['constraint-one-env', picked, [], { DEMO_URL: 'b' }],
+	['constraint-one-env-both', picked, ['--file', 'a'], { DEMO_URL: 'b' }],
+];
+for (const [name, cmd, argv, env = {}] of relations) {
+	const result = await runCommand(cmd, argv, { env });
+	fixtures.push({
+		name,
+		argv,
+		env,
+		trace: [],
+		exitCode: result.exitCode,
+		code: result.error?.code ?? null,
+		stdout: result.stdout.join(''),
+		starts: 0,
+		finishes: 0,
+	});
+}
 const path = resolve(import.meta.dir, '../crates/fujo/tests/fixtures/lifecycle.json');
 writeReference(path, { sourceCommit, fixtures });

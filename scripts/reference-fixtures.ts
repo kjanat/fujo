@@ -40,6 +40,25 @@ const entriesrest = command('entriesrest').arg('value', arg.keyValue().variadic(
 const separated = command('separated')
 	.flag('tag', flag.array(flag.string()).separator('::').env('TAGS').stdin().split({ env: '::', stdin: '::' }))
 	.arg('value', arg.string().variadic().default([]).separator(', '));
+const spread = command('spread')
+	.flag('path', flag.array(flag.string(), { variadic: true }).alias('p'))
+	.flag('color', flag.boolean({ separateValue: true }).default(true))
+	.flag('grep', flag.string().allowHyphenValues())
+	.flag('dryRun', flag.boolean().negatable())
+	.flag('level', flag.number().allowHyphenValues())
+	.arg('target', arg.string().optional());
+const environment = command('environment')
+	.flag('host', flag.string().env('HOST', { empty: 'missing' }).config('host').default('localhost'))
+	.flag('apiToken', flag.string().env())
+	.flag('home', flag.string().env('HOME', { absolute: true }))
+	.flag(
+		'mirror',
+		flag
+			.array(flag.string())
+			.env({ count: 'MIRROR_COUNT', value: 'MIRROR_{index}' }, { empty: 'missing' })
+			.config('mirrors'),
+	)
+	.flag('weight', flag.array(flag.number()).env({ count: 'WEIGHT_COUNT', value: 'WEIGHT_{index}' }));
 const definitions = {
 	basic,
 	required,
@@ -52,6 +71,8 @@ const definitions = {
 	rest,
 	entriesrest,
 	separated,
+	spread,
+	environment,
 };
 const cases = [
 	['basic', []],
@@ -148,6 +169,51 @@ const cases = [
 	['separated', [], { env: { TAGS: 'a::b' } }],
 	['separated', [], { stdinData: 'a::b' }],
 	['separated', ['a, b', 'c']],
+	['spread', ['--path', 'src', 'tests', 'docs']],
+	['spread', ['--path', 'src', 'tests', '--grep', 'x', 'target']],
+	['spread', ['--path', 'src', '--', 'target']],
+	['spread', ['--path=src', 'target']],
+	['spread', ['-p', 'src', 'target']],
+	['spread', ['--path', 'a', 'b', '--path', 'c']],
+	['spread', ['--path']],
+	['spread', ['--color', 'false', 'target']],
+	['spread', ['--color', 'no']],
+	['spread', ['--color', '0', '--color', 'on']],
+	['spread', ['--color', 'target']],
+	['spread', ['--color']],
+	['spread', ['--color=false']],
+	['spread', ['--grep', '--help']],
+	['spread', ['--grep', '-v', 'target']],
+	['spread', ['--grep', '--']],
+	['spread', ['--grep']],
+	['spread', ['--level', '-3']],
+	['spread', ['--level', '-x']],
+	['spread', ['--dry-run']],
+	['spread', ['--no-dry-run']],
+	['spread', ['--dryRun']],
+	['spread', ['--noDryRun']],
+	['spread', ['--no-dryRun']],
+	['spread', ['--no-color']],
+	['environment', [], { env: { HOST: '' } }],
+	['environment', [], { env: { HOST: '' }, config: { host: 'configured' } }],
+	['environment', [], { env: { HOST: 'example.test' }, config: { host: 'configured' } }],
+	['environment', [], { env: { API_TOKEN: 'secret', HOME: '/root' } }],
+	['environment', [], { env: { API_TOKEN: '' } }],
+	['environment', [], { envPrefix: 'APP_', env: { APP_HOST: 'a', APP_API_TOKEN: 'b', APP_HOME: 'c', HOME: 'd' } }],
+	['environment', [], { envPrefix: 'APP_', env: { HOST: 'a', API_TOKEN: 'b' } }],
+	['environment', [], { env: { MIRROR_COUNT: '2', MIRROR_0: 'a', MIRROR_1: 'b' } }],
+	['environment', [], { env: { MIRROR_COUNT: '0' } }],
+	['environment', [], { env: { MIRROR_COUNT: '' }, config: { mirrors: ['c'] } }],
+	['environment', [], { env: { MIRROR_COUNT: '2', MIRROR_0: 'a' } }],
+	['environment', [], { env: { MIRROR_COUNT: 'two' } }],
+	['environment', [], { env: { MIRROR_COUNT: '-1' } }],
+	['environment', [], { env: { MIRROR_COUNT: '01', MIRROR_0: 'a' } }],
+	['environment', [], { env: { MIRROR_COUNT: '1', MIRROR_0: '' } }],
+	['environment', ['--mirror', 'cli'], { env: { MIRROR_COUNT: '1', MIRROR_0: 'a' } }],
+	['environment', [], { envPrefix: 'APP_', env: { APP_MIRROR_COUNT: '1', APP_MIRROR_0: 'a', MIRROR_COUNT: '2' } }],
+	['environment', [], { env: { WEIGHT_COUNT: '2', WEIGHT_0: '1', WEIGHT_1: '2.5' } }],
+	['environment', [], { env: { WEIGHT_COUNT: '1', WEIGHT_0: 'heavy' } }],
+	['environment', [], { env: { WEIGHT_COUNT: '' } }],
 ] as const;
 const fixtures = [];
 for (const [schema, argv, options = {}] of cases) {

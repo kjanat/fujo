@@ -6,6 +6,7 @@ use fujo::flag;
 use fujo::parse::parse;
 use fujo::resolve::ResolveOptions;
 use fujo::resolve::resolve;
+use fujo::schema::IndexedEnv;
 use fujo::schema::Kind;
 use fujo::schema::StdinBinding;
 use fujo::value;
@@ -111,6 +112,33 @@ fn schema(name: &str) -> fujo::Command {
                     .default(Vec::new())
                     .separator(fujo::delimiter!(", ")),
             ),
+        "spread" => command("spread")
+            .flag(flag::array("path", value::string()).variadic().alias("p"))
+            .flag(flag::boolean("color").separate_value().default(true))
+            .flag(flag::string("grep").allow_hyphen_values())
+            .flag(flag::boolean("dryRun").negatable())
+            .flag(flag::number("level").allow_hyphen_values())
+            .arg(arg::string("target").optional()),
+        "environment" => command("environment")
+            .flag(
+                flag::string("host")
+                    .env("HOST")
+                    .env_empty_as_missing()
+                    .config("host")
+                    .default("localhost".into()),
+            )
+            .flag(flag::string("apiToken").env_derived())
+            .flag(flag::string("home").env("HOME").env_absolute())
+            .flag(
+                flag::array("mirror", value::string())
+                    .env_indexed(IndexedEnv::values("MIRROR_COUNT", "MIRROR_{index}"))
+                    .env_empty_as_missing()
+                    .config("mirrors"),
+            )
+            .flag(
+                flag::array("weight", value::number())
+                    .env_indexed(IndexedEnv::values("WEIGHT_COUNT", "WEIGHT_{index}")),
+            ),
         _ => panic!("Unknown reference schema"),
     }
 }
@@ -167,6 +195,7 @@ fn matches_typescript_resolution_and_error_contracts() {
                 .unwrap_or_default(),
             config: case["options"]["config"].clone(),
             stdin: case["options"]["stdinData"].as_str().map(str::to_owned),
+            env_prefix: case["options"]["envPrefix"].as_str().map(str::to_owned),
             ..Default::default()
         };
         let result = parse(command.schema(), &argv, Default::default())

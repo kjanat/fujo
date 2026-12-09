@@ -52,13 +52,13 @@ build binary and enables its checks. Pass explicit paths with a custom
 
 ## Reference fixtures
 
-`reference.json` contains 94 parsing and resolution cases from the recorded
+`reference.json` contains 139 parsing and resolution cases from the recorded
 DreamCLI revision. Tests compare values, sources, error codes, and exit codes.
 They normalize date formatting and JSON number representations.
 
-`lifecycle.json` contains 11 cases for middleware order, early returns,
+`lifecycle.json` contains 26 cases for middleware order, early returns,
 derive and action failures, error replacement, exit codes, activity cleanup,
-JSON output, and unanswered prompts. Both generators require the same reference
+JSON output, unanswered prompts, and input constraints. Both generators require the same reference
 commit. The tests account for Rust's activity-finish event on drop. Separate
 Rust tests cover cancellation, dropped futures, plugin hooks, writer failures,
 and state ownership.
