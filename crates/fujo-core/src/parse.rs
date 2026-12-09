@@ -357,7 +357,8 @@ pub fn following_values(
     } else if flag_shaped(raw) {
         let chars = raw.to_str().unwrap_or("-");
         for (offset, c) in chars[1..].char_indices() {
-            if let Some((flag, _)) = lookup.get(&c.to_string())
+            // A negated spelling sets `false` and takes nothing.
+            if let Some((flag, false)) = lookup.get(&c.to_string()).copied()
                 && flag.expects_value()
             {
                 return usize::from(
@@ -407,7 +408,7 @@ pub fn hyphen_operands(
             let chars = raw.to_str().unwrap_or("-");
             let mut takes = false;
             for (offset, c) in chars[1..].char_indices() {
-                if let Some((flag, _)) = lookup.get(&c.to_string())
+                if let Some((flag, false)) = lookup.get(&c.to_string()).copied()
                     && flag.expects_value()
                 {
                     takes = flag.allow_hyphen_values && offset + c.len_utf8() == chars.len() - 1;

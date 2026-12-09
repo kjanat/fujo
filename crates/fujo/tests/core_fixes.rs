@@ -548,3 +548,48 @@ fn multi_character_delimiters_resolve_cli_environment_stdin_and_arguments() {
         ["a", "b", "c"]
     );
 }
+
+#[test]
+fn a_negated_short_spelling_takes_no_operand() {
+    use fujo::parse::following_values;
+    use fujo::parse::hyphen_operands;
+    use std::ffi::OsString;
+    let cache = flag::parse::<bool>("cache")
+        .alias("c")
+        .negated_name("x")
+        .allow_hyphen_values();
+    let flags = [cache.clone().into_schema()];
+    let lookup = flag_lookup(&flags, ParseOptions::default());
+    let words = |argv: &[&str]| argv.iter().map(OsString::from).collect::<Vec<_>>();
+    let scan = |argv: &[&str]| {
+        let argv = words(argv);
+        (
+            hyphen_operands(&argv, &flags, ParseOptions::default()),
+            following_values(&argv, 0, &lookup),
+        )
+    };
+    assert_eq!(scan(&["-x", "--help"]), (vec![false, false], 0));
+    // The positive spelling still takes its operand, also behind a negation.
+    assert_eq!(scan(&["-c", "--help"]), (vec![false, true], 1));
+    assert_eq!(scan(&["-xc", "--help"]), (vec![false, true], 1));
+    let app = cli("app")
+        .flag(cache.clone())
+        .command(command("run").action(|ctx| {
+            ctx.out.log("ran");
+            Ok(())
+        }));
+    let help = app.execute(["run", "-x", "--help"], RunOptions::default());
+    assert!(
+        help.stdout.contains("Usage: app run"),
+        "{} {:?}",
+        help.stdout,
+        help.error
+    );
+    // The word after the negation is the command, not a value.
+    let result = app.execute(["-x", "run"], RunOptions::default());
+    assert_eq!(result.stdout, "ran\n", "{:?}", result.error);
+    assert_eq!(result.resolved.unwrap().get(&cache).unwrap(), Some(false));
+    let result = app.execute(["-c", "true", "run"], RunOptions::default());
+    assert_eq!(result.stdout, "ran\n", "{:?}", result.error);
+    assert_eq!(result.resolved.unwrap().get(&cache).unwrap(), Some(true));
+}
