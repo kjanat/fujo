@@ -408,8 +408,10 @@ impl PromptSession {
     ///
     /// Fails with `PROMPT_UNAVAILABLE` without an engine, `PROMPT_BUSY` while
     /// another question is active, `PROMPT_CANCELLED` (exit code 130) when the
-    /// user gives no answer, and `PROMPT_INVALID` (exit code 2) after
-    /// [`MAX_PROMPT_ATTEMPTS`] rejected answers.
+    /// user gives no answer, and `PROMPT_INVALID` (exit code 2) when an answer
+    /// is rejected and the engine stops asking, at the latest after
+    /// [`MAX_PROMPT_ATTEMPTS`] rejected answers. The error is the same whether
+    /// the engine or the prompt rejected the answer.
     pub fn ask_value(&self, prompt: &Prompt) -> Result<Value> {
         use std::sync::atomic::Ordering;
         let Some(engine) = &self.engine else {
@@ -438,10 +440,14 @@ impl PromptSession {
         if question.kind == PromptKind::Input && question.empty.is_none() {
             question.empty = Some(EmptyAnswer::Accept);
         }
-        match present(engine.as_ref(), &question)? {
-            Asked::Value(value) => Ok(value),
-            Asked::Unanswered => Err(cancelled()),
-            Asked::Invalid => Err(invalid()),
+        match present(engine.as_ref(), &question) {
+            Ok(Asked::Value(value)) => Ok(value),
+            Ok(Asked::Unanswered) => Err(cancelled()),
+            Ok(Asked::Invalid) => Err(invalid()),
+            // An engine that checks answers itself reports a rejected one as a
+            // validation error, which is the outcome above by another route.
+            Err(error) if error.name == crate::error::ErrorKind::Validation => Err(invalid()),
+            Err(error) => Err(error),
         }
     }
     /// Ask one question and decode its answer: `String` for text, `bool` for

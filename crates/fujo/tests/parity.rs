@@ -2255,3 +2255,56 @@ fn hidden_input_is_opt_in_for_prompt_engines() {
     assert_eq!(*engine.0.lock().unwrap(), ["Name"]);
     assert!(TestPrompter::new([]).supports_hidden());
 }
+
+#[test]
+fn a_session_reports_one_outcome_for_a_rejected_answer() {
+    // An engine that checks answers itself and does not ask again.
+    struct Strict;
+    impl fujo::prompt::PromptEngine for Strict {
+        fn prompt(&self, _: &Prompt) -> Result<Option<Value>> {
+            Err(fujo::CliError::validation(
+                "CONSTRAINT_VIOLATED",
+                "Answer yes or no",
+            ))
+        }
+    }
+    let sure = Prompt::confirm("Sure?");
+    let by_engine = PromptSession::new(Some(Arc::new(Strict)))
+        .ask::<bool>(&sure)
+        .unwrap_err();
+    let by_prompt = PromptSession::new(Some(Arc::new(TestPrompter::new(["maybe".into()]))))
+        .ask::<bool>(&sure)
+        .unwrap_err();
+    for error in [by_engine, by_prompt] {
+        assert_eq!(
+            (error.code.as_str(), error.exit_code),
+            ("PROMPT_INVALID", 2)
+        );
+        assert_eq!(error.message, "Too many invalid prompt answers");
+    }
+    // Other failures are not answers and pass through.
+    struct Broken;
+    impl fujo::prompt::PromptEngine for Broken {
+        fn prompt(&self, _: &Prompt) -> Result<Option<Value>> {
+            Err(fujo::CliError::new("IO_ERROR", "tty gone"))
+        }
+    }
+    let error = PromptSession::new(Some(Arc::new(Broken)))
+        .ask::<bool>(&sure)
+        .unwrap_err();
+    assert_eq!(error.code, "IO_ERROR");
+    let error = PromptSession::new(Some(Arc::new(TestPrompter::new([Answer::Cancel]))))
+        .ask::<bool>(&sure)
+        .unwrap_err();
+    assert_eq!(
+        (error.code.as_str(), error.exit_code),
+        ("PROMPT_CANCELLED", 130)
+    );
+    // Input resolution keeps reporting the engine's own error.
+    let yes = flag::boolean("yes").prompt(sure);
+    let mut options = RunOptions::default();
+    options.resolve.prompter = Some(Arc::new(Strict));
+    let result = noop(Command::new("x").flag(yes)).execute([] as [&str; 0], options);
+    assert_eq!(code(&result), "CONSTRAINT_VIOLATED");
+    assert_eq!(result.error.unwrap().message, "Answer yes or no");
+}
