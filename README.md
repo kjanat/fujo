@@ -509,7 +509,8 @@ input's default or missing-value handling.
 A scripted or custom engine can answer an input prompt with a value in the
 input's own type, such as a number. A prompt validator accepts only text. Text
 that answers a multiselect prompt for an `array` input splits like its
-environment value.
+environment value. An input prompt for an `enumeration` input offers its values
+as choices and asks again after an answer that is not one of them.
 
 Handlers ask follow-up questions with `ctx.ask(&prompt)`:
 

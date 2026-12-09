@@ -188,6 +188,28 @@ impl Prompt {
     fn hidden(&self) -> bool {
         self.secret || self.kind == PromptKind::Password
     }
+    /// Whether an input prompt's answer is one of its choices. An input prompt
+    /// without choices takes any answer, and other kinds check their own.
+    pub(crate) fn offers(&self, answer: &Value) -> bool {
+        self.kind != PromptKind::Input
+            || self.choices.is_empty()
+            || self.choices.iter().any(|choice| {
+                choice.value == *answer
+                    || (!answer.is_string() && choice.value.as_str() == Some(&answer.to_string()))
+            })
+    }
+    /// The message for an answer that is not one of the choices.
+    pub(crate) fn off_list(&self) -> String {
+        let values: Vec<String> = self
+            .choices
+            .iter()
+            .map(|choice| match &choice.value {
+                Value::String(value) => value.clone(),
+                other => other.to_string(),
+            })
+            .collect();
+        format!("Please enter one of: {}.", values.join(", "))
+    }
     pub(crate) fn has_validator(&self) -> bool {
         self.validator.is_some()
     }
@@ -243,6 +265,10 @@ impl Prompt {
                         EmptyAnswer::Accept => {}
                     }
                 }
+                let typed = Value::String(text.to_owned());
+                if !self.offers(&typed) {
+                    return Prepared::Retry(self.off_list());
+                }
                 if let Some(validate) = &self.validator
                     && let Err(error) = validate(text)
                 {
@@ -254,7 +280,7 @@ impl Prompt {
                         error.message
                     });
                 }
-                Prepared::Value(Value::String(text.to_owned()))
+                Prepared::Value(typed)
             }
             PromptKind::Confirm => match &answer {
                 Value::Bool(_) => Prepared::Value(answer),

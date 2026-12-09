@@ -3279,3 +3279,50 @@ fn a_secret_prompt_never_repeats_an_answer_its_validator_rejected() {
     assert!(result.error.is_none(), "{:?}", result.error);
     assert_eq!(engine.retries(), ["Rejected hunter2"]);
 }
+
+#[test]
+fn a_text_prompt_on_an_enum_input_asks_again_after_an_answer_off_the_list() {
+    let argv = [] as [&str; 0];
+    let region = flag::enumeration("region", ["us", "eu"]).prompt(Prompt::input("Region"));
+    let ask = |input: &fujo::schema::Flag<String>, answers: Vec<Answer>| {
+        let engine = Recording::new(answers);
+        let mut options = RunOptions::default();
+        options.resolve.prompter = Some(engine.clone());
+        let result = noop(Command::new("x").flag(input.clone())).execute(argv, options);
+        (result, engine.retries())
+    };
+    let (result, retries) = ask(&region, vec!["typo".into(), " eu ".into()]);
+    let resolved = result.resolved.expect("the correction is read");
+    assert_eq!(resolved.get(&region).unwrap().as_deref(), Some("eu"));
+    assert_eq!(resolved.sources.flags["region"].stage, Stage::Prompt);
+    assert_eq!(retries, ["Please enter one of: us, eu."]);
+    // A native answer is checked against the same list.
+    let (result, retries) = ask(&region, vec![json!(7).into(), "us".into()]);
+    let resolved = result.resolved.unwrap();
+    assert_eq!(resolved.get(&region).unwrap().as_deref(), Some("us"));
+    assert_eq!(retries.len(), 1);
+    // Out of answers, the input falls back like any other rejected prompt.
+    let (result, _) = ask(&region, vec!["typo".into()]);
+    assert_eq!(result.resolved.unwrap().get(&region).unwrap(), None);
+    let required = flag::enumeration("region", ["us", "eu"])
+        .prompt(Prompt::input("Region"))
+        .required();
+    let engine = Recording::new(["typo".into()]);
+    let mut options = RunOptions::default();
+    options.resolve.prompter = Some(engine);
+    let result = noop(Command::new("x").flag(required)).execute(argv, options);
+    assert_eq!(code(&result), "REQUIRED_FLAG");
+    // A blank answer still falls through to the input's default.
+    let defaulted = flag::enumeration("region", ["us", "eu"])
+        .prompt(Prompt::input("Region"))
+        .default("eu".to_owned());
+    let engine = Recording::new(["".into()]);
+    let mut options = RunOptions::default();
+    options.resolve.prompter = Some(engine.clone());
+    let resolved = noop(Command::new("x").flag(defaulted.clone()))
+        .execute(argv, options)
+        .resolved
+        .unwrap();
+    assert_eq!(resolved.get(&defaulted).unwrap(), "eu");
+    assert!(engine.retries().is_empty());
+}

@@ -147,6 +147,8 @@ Fujo also differs in behavior:
 - A password or secret prompt whose validator rejects an answer shows a
   generic message. DreamCLI prints the validator's message, which can quote the
   secret.
+- An input prompt for an enum input asks again after an answer that is not one
+  of the values. DreamCLI accepts the answer and fails with `INVALID_ENUM`.
 - The terminal size is read once when a run starts. Concurrent activities do
   not follow later resizes, and print static lines when the size is unknown.
 - Completion scripts do not complete `--help=<topic>` values.

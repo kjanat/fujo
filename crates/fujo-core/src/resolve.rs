@@ -573,7 +573,11 @@ fn prepare_answer(input: &InputSchema, prompt: &Prompt, answer: Value) -> Prepar
                 && !other.is_string()
                 && !prompt.has_validator() =>
         {
-            Prepared::Value(answer)
+            if prompt.offers(&answer) {
+                Prepared::Value(answer)
+            } else {
+                Prepared::Retry(prompt.off_list())
+            }
         }
         Value::String(text)
             if prompt.kind == PromptKind::Multiselect
