@@ -661,8 +661,8 @@ after `--` is literal input.
 exports that command's definition. Neither runs actions nor reads bound input
 sources. Help and completions use kebab-case names only when the parser accepts
 them. `RunOptions.help` selects alphabetical or declaration order;
-`HelpOptions::sort_flags` accepts a custom comparator, which decides the order
-whenever one is set or inherited.
+`HelpOptions::sort_flags` accepts a custom comparator, which decides the order.
+A `flag_order` set for the run drops a comparator inherited from the CLI.
 
 Help can be organized on the command:
 

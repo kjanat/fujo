@@ -2881,7 +2881,7 @@ fn a_question_with_an_explicit_skip_policy_yields_the_empty_string() {
 }
 
 #[test]
-fn a_flag_comparator_from_the_cli_outranks_a_flag_order_set_for_the_run() {
+fn a_flag_order_set_for_the_run_outranks_a_flag_comparator_from_the_cli() {
     use fujo::help::FlagOrder;
     let app = noop(
         Command::new("app")
@@ -2902,15 +2902,29 @@ fn a_flag_comparator_from_the_cli_outranks_a_flag_order_set_for_the_run() {
     };
     let reversed = ["zebra", "mango", "apple"];
     assert_eq!(order(HelpOptions::default()), reversed);
-    // As in DreamCLI, where `sortFlags` wins over `flagOrder` after the run's
-    // options are merged over the CLI's.
-    for pinned in [FlagOrder::Alphabetical, FlagOrder::Declaration] {
-        assert_eq!(order(HelpOptions::default().flag_order(pinned)), reversed);
-    }
+    // Unlike DreamCLI, where an inherited `sortFlags` wins over the run's
+    // `flagOrder`, a pinned order drops the CLI's comparator.
+    assert_eq!(
+        order(HelpOptions::default().flag_order(FlagOrder::Alphabetical)),
+        ["apple", "mango", "zebra"]
+    );
+    assert_eq!(
+        order(HelpOptions::default().flag_order(FlagOrder::Declaration)),
+        ["mango", "zebra", "apple"]
+    );
     // The run replaces the comparator with one of its own.
     assert_eq!(
         order(HelpOptions::default().sort_flags(|a, b| a.cmp(b))),
         ["apple", "mango", "zebra"]
+    );
+    // A comparator set for the run still wins over the run's own order.
+    assert_eq!(
+        order(
+            HelpOptions::default()
+                .flag_order(FlagOrder::Alphabetical)
+                .sort_flags(|a, b| b.cmp(a))
+        ),
+        reversed
     );
 }
 

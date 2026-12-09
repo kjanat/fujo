@@ -134,6 +134,7 @@ Fujo also differs in behavior:
   to show.
 - Help keeps Fujo's layout. Groups, topics, details, and constraints appear as
   sections of that layout, so text differs from DreamCLI's.
+- A run's `flag_order` drops a `sort_flags` comparator inherited from the CLI.
 - A missing required input reports `Required --name is missing`. The suggestion
   names the command line, stdin, environment, and configuration sources that
   can supply it, as DreamCLI's does. It never names a prompt: a flag with a

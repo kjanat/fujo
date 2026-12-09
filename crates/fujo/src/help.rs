@@ -72,9 +72,9 @@ impl std::fmt::Debug for HelpOptions {
     }
 }
 impl HelpOptions {
-    /// Order flags by comparing their names. A comparator decides the order
-    /// whatever [`flag_order`](Self::flag_order) says, whether it was set
-    /// here or inherited from the CLI's defaults.
+    /// Order flags by comparing their names. A comparator set here decides
+    /// the order whatever [`flag_order`](Self::flag_order) says. One from
+    /// the CLI's defaults applies unless the run sets `flag_order`.
     pub fn sort_flags(
         mut self,
         compare: impl Fn(&str, &str) -> std::cmp::Ordering + Send + Sync + 'static,
@@ -115,9 +115,9 @@ impl HelpOptions {
         self.pinned.width = true;
         self
     }
-    /// List flags in this order, even over a CLI's default order. A
-    /// [`sort_flags`](Self::sort_flags) comparator still wins, including one
-    /// the CLI's defaults supply.
+    /// List flags in this order, even over a CLI's default order or
+    /// comparator. A [`sort_flags`](Self::sort_flags) comparator set on
+    /// these options still wins.
     pub fn flag_order(mut self, order: FlagOrder) -> Self {
         self.flag_order = order;
         self.pinned.flag_order = true;
@@ -142,7 +142,7 @@ impl HelpOptions {
         if !self.pinned.show_advanced && !self.show_advanced {
             self.show_advanced = defaults.show_advanced;
         }
-        if self.sort_flags.is_none() {
+        if self.sort_flags.is_none() && !self.pinned.flag_order {
             self.sort_flags = defaults.sort_flags.clone();
         }
         if self.group_order.is_empty() {
