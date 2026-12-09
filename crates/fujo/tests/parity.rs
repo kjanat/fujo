@@ -2142,3 +2142,83 @@ fn a_required_optional_value_flag_suggests_the_attached_form() {
             .success()
     );
 }
+
+#[test]
+fn a_schema_input_prompt_hands_a_native_answer_to_the_decoder() {
+    let argv = [] as [&str; 0];
+    let port = flag::number("port")
+        .prompt(Prompt::input("Port"))
+        .required();
+    let ask = |answer: Value| {
+        noop(Command::new("x").flag(port.clone())).execute(argv, prompted([answer.into()]))
+    };
+    let resolved = ask(json!(42)).resolved.unwrap();
+    assert_eq!(resolved.get(&port).unwrap(), 42.0);
+    assert_eq!(resolved.sources.flags["port"].stage, Stage::Prompt);
+    assert_eq!(
+        ask(json!(" 8080 ")).resolved.unwrap().get(&port).unwrap(),
+        8080.0
+    );
+    // An answer the decoder cannot read is an error, not a silent default.
+    let defaulted = flag::number("port")
+        .prompt(Prompt::input("Port"))
+        .default(1.0);
+    let result = noop(Command::new("x").flag(defaulted))
+        .execute(argv, prompted([json!({"invalid": true}).into()]));
+    assert_eq!(code(&result), "TYPE_MISMATCH");
+    // A validator reads text, so a native answer cannot bypass it.
+    let checked = flag::number("port")
+        .prompt(Prompt::input("Port").validate(|_| Ok(())))
+        .default(1.0);
+    let resolved = noop(Command::new("x").flag(checked.clone()))
+        .execute(argv, prompted([json!(42).into()]))
+        .resolved
+        .unwrap();
+    assert_eq!(resolved.get(&checked).unwrap(), 1.0);
+    // Passwords and handler questions stay text.
+    let token = flag::string("token").prompt(Prompt::password("Token"));
+    let result = noop(Command::new("x").flag(token)).execute(argv, prompted([json!(42).into()]));
+    assert_eq!((code(&result), result.exit_code), ("PROMPT_INVALID", 2));
+    let session = PromptSession::new(Some(Arc::new(TestPrompter::new([json!(42).into()]))));
+    assert_eq!(
+        session.ask::<f64>(&Prompt::input("Port")).unwrap_err().code,
+        "PROMPT_INVALID"
+    );
+}
+
+#[test]
+fn a_collection_prompt_splits_a_text_answer_like_an_environment_value() {
+    let argv = [] as [&str; 0];
+    let regions = |prompt: Prompt| flag::array("region", value::string()).prompt(prompt);
+    let open = regions(Prompt::multiselect("Regions", []));
+    let custom = open
+        .clone()
+        .split_env(fujo::schema::Split::Delimiter(fujo::delimiter!(";")));
+    // Each part is checked as a choice and counted against the bounds.
+    let listed = regions(
+        Prompt::multiselect(
+            "Regions",
+            [Choice::new("east", "East"), Choice::new("west", "West")],
+        )
+        .max(1),
+    );
+    for (input, answer, expected) in [
+        (&open, json!("east, west"), vec!["east", "west"]),
+        // An array answer is already split.
+        (&open, json!(["east,west"]), vec!["east,west"]),
+        (&open, json!(""), vec![]),
+        (
+            &custom,
+            json!("east;west,north"),
+            vec!["east", "west,north"],
+        ),
+        (&listed, json!("west"), vec!["west"]),
+        (&listed, json!("east,west"), vec![]),
+        (&listed, json!("north"), vec![]),
+    ] {
+        let result = noop(Command::new("x").flag(input.clone()))
+            .execute(argv, prompted([answer.clone().into()]));
+        let resolved = result.resolved.unwrap();
+        assert_eq!(resolved.get(input).unwrap(), expected, "{answer}");
+    }
+}

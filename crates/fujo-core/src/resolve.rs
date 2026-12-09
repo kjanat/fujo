@@ -5,6 +5,8 @@ use crate::parse::Occurrence;
 use crate::parse::Parsed;
 use crate::parse::decode_element;
 use crate::parse::project;
+use crate::prompt::Prepared;
+use crate::prompt::Prompt;
 use crate::prompt::PromptEngine;
 use crate::prompt::PromptKind;
 use crate::schema::Input;
@@ -484,7 +486,8 @@ fn resolve_input(
         // An unanswered or rejected prompt falls through to the default. A
         // password has no default worth guessing, so it ends the run instead.
         let password = prompt.kind == PromptKind::Password;
-        let answer = match crate::prompt::present(engine.as_ref(), &prompt)? {
+        let prepare = |answer| prepare_answer(input, &prompt, answer);
+        let answer = match crate::prompt::present_with(engine.as_ref(), &prompt, prepare)? {
             crate::prompt::Asked::Value(value) => Some(value),
             crate::prompt::Asked::Unanswered if password => {
                 return Err(crate::prompt::cancelled());
@@ -533,6 +536,42 @@ fn resolve_input(
         validate(&native).map_err(|e| input.failure(&e.code, &e.message, false))?;
     }
     Ok(Some((native, source)))
+}
+/// Read a prompt answer for an input.
+///
+/// A person types text, but a scripted or custom engine may answer in the
+/// input's own shape, and a collection's text splits like its env value.
+fn prepare_answer(input: &InputSchema, prompt: &Prompt, answer: Value) -> Prepared {
+    match &answer {
+        // The decoder reads a native answer. A validator only reads text.
+        other
+            if prompt.kind == PromptKind::Input
+                && !other.is_string()
+                && !prompt.has_validator() =>
+        {
+            Prepared::Value(answer)
+        }
+        Value::String(text)
+            if prompt.kind == PromptKind::Multiselect
+                && input.collection()
+                && !text.trim().is_empty() =>
+        {
+            match input.env_split.values(text) {
+                Ok(parts) => prompt.prepare(Value::Array(
+                    parts
+                        .into_iter()
+                        .map(|part| match part {
+                            Value::String(part) => Value::String(part.trim().to_owned()),
+                            other => other,
+                        })
+                        .collect(),
+                )),
+                // Text that does not split is the decoder's error to word.
+                Err(_) => Prepared::Value(answer),
+            }
+        }
+        _ => prompt.prepare(answer),
+    }
 }
 /// Name every source a missing required input could have come from.
 fn required_hint(input: &InputSchema, prefix: Option<&str>) -> String {

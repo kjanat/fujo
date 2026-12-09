@@ -175,6 +175,9 @@ impl Prompt {
     fn text(&self) -> bool {
         matches!(self.kind, PromptKind::Input | PromptKind::Password)
     }
+    pub(crate) fn has_validator(&self) -> bool {
+        self.validator.is_some()
+    }
     pub fn validate_definition(&self) -> Result<()> {
         let valid = self.default.as_ref().is_none_or(|value| match self.kind {
             PromptKind::Input => value.is_string(),
@@ -318,6 +321,14 @@ pub fn invalid() -> CliError {
 /// Present a prompt, asking again after a rejected answer for as long as the
 /// engine agrees, up to [`MAX_PROMPT_ATTEMPTS`] submitted answers.
 pub fn present(engine: &dyn PromptEngine, prompt: &Prompt) -> Result<Asked> {
+    present_with(engine, prompt, |answer| prompt.prepare(answer))
+}
+/// [`present`] with the caller's own reading of each submitted answer.
+pub(crate) fn present_with(
+    engine: &dyn PromptEngine,
+    prompt: &Prompt,
+    prepare: impl Fn(Value) -> Prepared,
+) -> Result<Asked> {
     prompt.validate_definition()?;
     if prompt.kind == PromptKind::Password && !engine.supports_hidden() {
         return Err(
@@ -328,7 +339,7 @@ pub fn present(engine: &dyn PromptEngine, prompt: &Prompt) -> Result<Asked> {
     for _ in 0..MAX_PROMPT_ATTEMPTS {
         let rejected = match engine.prompt(prompt) {
             Ok(None) => return Ok(Asked::Unanswered),
-            Ok(Some(answer)) => match prompt.prepare(answer) {
+            Ok(Some(answer)) => match prepare(answer) {
                 Prepared::Value(value) => return Ok(Asked::Value(value)),
                 Prepared::Skip => return Ok(Asked::Unanswered),
                 Prepared::Retry(message) => CliError::validation("CONSTRAINT_VIOLATED", message),
