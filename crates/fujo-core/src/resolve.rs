@@ -15,6 +15,7 @@ use crate::schema::Presence;
 use crate::schema::Split;
 use crate::schema::StdinWhen;
 use crate::schema::Surface;
+use crate::schema::ValueArity;
 use crate::value::NativeValue;
 use serde::Serialize;
 use serde_json::Value;
@@ -541,6 +542,10 @@ fn required_hint(input: &InputSchema, prefix: Option<&str>) -> String {
     if input.accepts_argv() {
         sources.push(match (flag, input.kind) {
             (true, Kind::Boolean | Kind::Count) => format!("Provide {name}"),
+            // A separate word after an optional-value flag is a positional.
+            (true, _) if input.value_arity == ValueArity::Optional => {
+                format!("Provide {name}=<value>")
+            }
             (true, _) => format!("Provide {name} <value>"),
             (false, _) if input.variadic => format!("Provide at least one value for {name}"),
             (false, _) => format!("Provide a value for {name}"),

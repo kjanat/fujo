@@ -2118,3 +2118,27 @@ fn an_interactive_password_override_marks_the_input_sensitive() {
     assert_eq!(resolved.json()["flags"]["token"], "[redacted]");
     assert!(!format!("{resolved:?}").contains("from-env"));
 }
+
+#[test]
+fn a_required_optional_value_flag_suggests_the_attached_form() {
+    let mode = flag::string("mode")
+        .optional_value("auto".into())
+        .required();
+    let app = noop(Command::new("x").flag(mode.clone()));
+    let error = app
+        .execute([] as [&str; 0], RunOptions::default())
+        .error
+        .unwrap();
+    assert_eq!(error.code, "REQUIRED_FLAG");
+    assert_eq!(error.suggest.as_deref(), Some("Provide --mode=<value>"));
+    // The suggested spelling is the one the parser reads a value from.
+    let resolved = app
+        .execute(["--mode=fast"], RunOptions::default())
+        .resolved
+        .unwrap();
+    assert_eq!(resolved.get(&mode).unwrap(), "fast");
+    assert!(
+        !app.execute(["--mode", "fast"], RunOptions::default())
+            .success()
+    );
+}
