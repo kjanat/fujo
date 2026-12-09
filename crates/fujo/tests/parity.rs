@@ -2879,3 +2879,37 @@ fn a_question_with_an_explicit_skip_policy_yields_the_empty_string() {
     assert_eq!(resolved.get(&name).unwrap(), "fallback");
     assert_eq!(resolved.sources.flags["name"].stage, Stage::Default);
 }
+
+#[test]
+fn a_flag_comparator_from_the_cli_outranks_a_flag_order_set_for_the_run() {
+    use fujo::help::FlagOrder;
+    let app = noop(
+        Command::new("app")
+            .flag(flag::boolean("mango"))
+            .flag(flag::boolean("zebra"))
+            .flag(flag::boolean("apple")),
+    )
+    .help(HelpOptions::default().sort_flags(|a, b| b.cmp(a)));
+    let order = |help: HelpOptions| {
+        let options = RunOptions {
+            help,
+            ..Default::default()
+        };
+        let help = app.execute(["--help"], options).stdout;
+        let mut names = ["apple", "mango", "zebra"];
+        names.sort_by_key(|name| help.find(&format!("--{name}")).unwrap());
+        names
+    };
+    let reversed = ["zebra", "mango", "apple"];
+    assert_eq!(order(HelpOptions::default()), reversed);
+    // As in DreamCLI, where `sortFlags` wins over `flagOrder` after the run's
+    // options are merged over the CLI's.
+    for pinned in [FlagOrder::Alphabetical, FlagOrder::Declaration] {
+        assert_eq!(order(HelpOptions::default().flag_order(pinned)), reversed);
+    }
+    // The run replaces the comparator with one of its own.
+    assert_eq!(
+        order(HelpOptions::default().sort_flags(|a, b| a.cmp(b))),
+        ["apple", "mango", "zebra"]
+    );
+}
