@@ -201,20 +201,29 @@ impl Cli {
             return Err(());
         }
         crate::cli::strip_modes(&mut args, &self.schema().builtins, &mut Default::default());
-        Ok(self
-            .invocation(&args, options)
-            .ok()
-            .flatten()
-            .map(|found| Reached {
+        let text = |tokens: &[OsString]| -> Vec<String> {
+            tokens
+                .iter()
+                .map(|token| token.to_string_lossy().into_owned())
+                .collect()
+        };
+        Ok(match self.invocation(&args, options).ok().flatten() {
+            Some(found) => Some(Reached {
                 schema: found.schema,
-                tokens: found
-                    .args
-                    .tokens
-                    .iter()
-                    .map(|token| token.to_string_lossy().into_owned())
-                    .collect(),
+                tokens: text(&found.args.tokens),
                 route: found.route,
-            }))
+            }),
+            // Before a command is named, the words can hold only CLI-wide flags.
+            None if self.schema().default.is_none() => Some(Reached {
+                schema: CommandSchema {
+                    flags: self.schema().flags.clone(),
+                    ..CommandSchema::new(self.schema().name.clone())
+                },
+                tokens: text(&args.tokens),
+                route: vec![],
+            }),
+            None => None,
+        })
     }
     fn complete_values(
         &self,

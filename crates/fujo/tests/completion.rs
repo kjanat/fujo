@@ -2199,3 +2199,64 @@ fn every_shell_keeps_positional_values_beside_a_ruled_out_flag() {
         }
     }
 }
+
+fn root_flag_app() -> fujo::Cli {
+    cli("rootdemo")
+        .completions()
+        .flag(flag::string("profile").complete(fixed(&["main", "maint", "dev", "prod"])))
+        .command(command("run"))
+        .command(command("list"))
+}
+
+#[test]
+fn a_cli_wide_flag_completes_before_a_command_is_named() {
+    let app = root_flag_app();
+    assert_eq!(
+        ask(&app, &[], &["--profile", "ma"]),
+        (0, list(&["main", "maint"]))
+    );
+    assert_eq!(
+        ask(&app, &[], &["--profile=ma"]),
+        (0, list(&["--profile=main", "--profile=maint"]))
+    );
+    assert_eq!(
+        ask(&app, &["--value-only"], &["--profile=ma"]),
+        (0, list(&["main", "maint"]))
+    );
+    // Once the value is given a command name is due, which the script offers.
+    assert_eq!(ask(&app, &[], &["--profile", "dev", "ru"]), (1, vec![]));
+    assert_eq!(ask(&app, &[], &["ru"]), (1, vec![]));
+    assert_eq!(ask(&app, &[], &["--bogus", "x"]), (1, vec![]));
+    assert_eq!(ask(&app, &[], &["bogus", "--profile", "x"]), (1, vec![]));
+    // After the command the flag completes as before.
+    assert_eq!(
+        ask(&app, &[], &["run", "--profile", "d"]),
+        (0, list(&["dev"]))
+    );
+}
+
+#[test]
+#[cfg(feature = "shell-tests")]
+fn every_shell_completes_a_cli_wide_flag_before_a_command() {
+    let app = root_flag_app();
+    let cases: &[&[&str]] = &[
+        &["rootdemo", "--profile", "pr"],
+        &["rootdemo", "--profile=de"],
+        &["rootdemo", "--profile", "dev", "ru"],
+    ];
+    let expected = ["prod", "--profile=dev", "run"];
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        let dir = workspace();
+        install(&app, dir.path(), cases);
+        let results = script_results_in(dir.path(), shell, cases, generate(app.schema(), shell));
+        let missed = dir.path().join("bin/rootdemo.missed");
+        assert_eq!(
+            std::fs::read_to_string(missed).unwrap_or_default(),
+            "",
+            "{shell:?} sent requests the cases do not explain"
+        );
+        for ((case, actual), expected) in cases.iter().zip(results).zip(expected) {
+            assert_eq!(actual, [expected], "{shell:?} {case:?}");
+        }
+    }
+}

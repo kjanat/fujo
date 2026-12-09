@@ -737,7 +737,8 @@ let app = Cli::new("repo")
 ```
 
 A completer receives the typed prefix, the command path, the input name, the
-preceding words, and the shell's environment. Generated scripts call
+preceding words, and the shell's environment. A completer on a CLI-wide flag
+also runs before a command is named, with an empty command path. Generated scripts call
 `repo __complete -- <words>` while the user types, so the program must be on
 `PATH`. The request runs no action, middleware, prompt, stdin read, or
 configuration discovery. Exit status 1 tells the script to use its static
