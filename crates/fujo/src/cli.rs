@@ -511,12 +511,13 @@ impl Cli {
             output,
             resolved,
             pending,
+            status,
         } = self.prepare(argv, options, runtime, initial_error);
         let run = pending.and_then(|pending| match pending {
             Some(pending) => self.run_pending(pending),
             None => Ok(()),
         });
-        self.finish_run(output, resolved, run)
+        self.finish_run(output, resolved, run, status)
     }
     async fn execute_inner_async(
         &self,
@@ -529,6 +530,7 @@ impl Cli {
             output,
             resolved,
             pending,
+            status,
         } = self.prepare(argv, options, runtime, initial_error);
         let run = async {
             match pending? {
@@ -537,7 +539,7 @@ impl Cli {
             }
         }
         .await;
-        self.finish_run(output, resolved, run)
+        self.finish_run(output, resolved, run, status)
     }
     /// Constraints, checks, and deprecation warnings, in that order, before
     /// any plugin hook, stage, or action.
@@ -704,6 +706,7 @@ impl Cli {
         let mut failure = initial_error;
         let (args, mode_error, output) = self.open(argv, &mut options, runtime, &mut failure);
         let mut trace = Trace::default();
+        let status = std::cell::Cell::new(None);
         let run = (|| -> Result<Option<Pending<'_>>> {
             if let Some(error) = failure {
                 return Err(error);
@@ -775,7 +778,7 @@ impl Cli {
                     for candidate in &reply.candidates {
                         output.raw_stdout(&format!("{candidate}\n"));
                     }
-                    output.set_exit_code(reply.exit_code);
+                    status.set(Some(reply.exit_code));
                 }
                 Outcome::Explain(invocation) => {
                     let path = if invocation.path.is_empty() {
@@ -806,6 +809,7 @@ impl Cli {
             output,
             resolved: trace.resolved,
             pending: run,
+            status: status.into_inner(),
         }
     }
     /// Decide what an invocation asks for without writing any output.
@@ -1107,11 +1111,14 @@ impl Cli {
             }),
         }
     }
+    /// `status` is an exit code the run itself reports without an error. It
+    /// is not kept in the output, which a caller may share between runs.
     fn finish_run(
         &self,
         output: Output,
         resolved: Option<crate::Resolved>,
         run: Result<()>,
+        status: Option<i32>,
     ) -> RunResult {
         let error = run.err().or_else(|| output.finish().err());
         if let Some(error) = &error {
@@ -1122,7 +1129,10 @@ impl Cli {
         }
         let (capture, activities) = output.report();
         RunResult {
-            exit_code: error.as_ref().map_or(output.exit_code(), |e| e.exit_code),
+            exit_code: error.as_ref().map_or_else(
+                || status.unwrap_or_else(|| output.exit_code()),
+                |e| e.exit_code,
+            ),
             stdout: capture.stdout,
             stderr: capture.stderr,
             error,
@@ -1307,13 +1317,13 @@ impl Match<'_> {
     pub fn execute(self) -> RunResult {
         let resolved = self.pending.context.inputs.clone();
         let run = self.cli.run_pending(*self.pending);
-        self.cli.finish_run(self.output, Some(resolved), run)
+        self.cli.finish_run(self.output, Some(resolved), run, None)
     }
     /// [`Match::execute`] for commands with asynchronous stages or actions.
     pub async fn execute_async(self) -> RunResult {
         let resolved = self.pending.context.inputs.clone();
         let run = self.cli.run_pending_async(*self.pending).await;
-        self.cli.finish_run(self.output, Some(resolved), run)
+        self.cli.finish_run(self.output, Some(resolved), run, None)
     }
 }
 /// Arguments and the dash-prefixed tokens among them that are flag values.
@@ -1523,6 +1533,8 @@ struct Prepared<'a> {
     output: Output,
     resolved: Option<crate::Resolved>,
     pending: Result<Option<Pending<'a>>>,
+    /// The exit code of a run that reports one without an error.
+    status: Option<i32>,
 }
 pub(crate) fn os_text(value: &OsStr) -> Result<&str> {
     value

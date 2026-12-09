@@ -2668,3 +2668,22 @@ fn a_match_reports_the_inputs_it_executes_with() {
     assert_eq!(result.stdout, "Exporting 5 rows\n");
     assert_eq!(result.resolved.unwrap().get(&limit).unwrap(), 5);
 }
+
+#[cfg(feature = "completion")]
+#[test]
+fn a_completion_fallback_status_stays_with_its_own_run() {
+    let app = Cli::new("app")
+        .completions()
+        .command(Command::new("run").action(|_| Ok(())));
+    let channel = fujo::Output::capture(OutputOptions::default());
+    let options = || RunOptions {
+        channel: Some(channel.clone()),
+        ..Default::default()
+    };
+    let fallback = app.execute(["__complete", "--", ""], options());
+    assert_eq!((fallback.exit_code, fallback.error.is_none()), (1, true));
+    let later = app.execute(["run"], options());
+    assert_eq!(later.exit_code, 0);
+    assert!(later.success());
+    assert_eq!(channel.exit_code(), 0);
+}
