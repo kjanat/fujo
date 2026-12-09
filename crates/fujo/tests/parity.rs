@@ -1946,3 +1946,34 @@ fn help_never_spells_a_flag_like_an_enabled_builtin() {
     assert!(text.contains("  --no-config  "), "{text}");
     assert!(text.contains("  --skip-writes, --dry-run  "), "{text}");
 }
+
+#[test]
+fn help_renders_constraints_at_any_width() {
+    let all = flag::boolean("all");
+    let name = arg::string("name").optional();
+    let build = || {
+        Command::new("rm")
+            .flag(all.clone())
+            .arg(name.clone())
+            .constrain(Constraint::exactly_one((&all, &name)))
+    };
+    for width in [0, 1, 2, 3] {
+        let options = RunOptions {
+            help: HelpOptions {
+                width,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let help = noop(build()).execute(["--help"], options).stdout;
+        assert!(
+            help.contains("Constraints:\n  Supply\n  exactly\n  one\n  of\n  --all,\n  <name>\n"),
+            "{width}: {help}"
+        );
+    }
+    let help = run(build(), &["--help"]).stdout;
+    assert!(
+        help.contains("Constraints:\n  Supply exactly one of --all, <name>\n"),
+        "{help}"
+    );
+}

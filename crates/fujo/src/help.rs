@@ -493,7 +493,7 @@ pub fn command_help(
             let _ = writeln!(
                 text,
                 "  {}",
-                wrap(&constraint.describe(), options.width - 2, 2)
+                wrap(&constraint.describe(), options.width.saturating_sub(2), 2)
             );
         }
     }
