@@ -3169,3 +3169,113 @@ fn a_stdin_only_input_may_share_a_name_with_a_built_in_flag() {
     let app = Cli::new("demo").command(Command::new("load").flag(flag::string("json")));
     assert_eq!(app.validate().unwrap_err().code, "RESERVED_FLAG");
 }
+
+/// Records what a prompt engine is told about each rejected answer. A
+/// terminal writes that text to stderr.
+struct Recording {
+    answers: TestPrompter,
+    retries: Mutex<Vec<String>>,
+}
+impl Recording {
+    fn new(answers: impl IntoIterator<Item = Answer>) -> Arc<Self> {
+        Arc::new(Self {
+            answers: TestPrompter::new(answers),
+            retries: Mutex::new(vec![]),
+        })
+    }
+    fn retries(&self) -> Vec<String> {
+        self.retries.lock().unwrap().clone()
+    }
+}
+impl fujo::prompt::PromptEngine for Recording {
+    fn prompt(&self, prompt: &Prompt) -> Result<Option<Value>> {
+        self.answers.prompt(prompt)
+    }
+    fn retry(&self, error: &fujo::CliError) -> bool {
+        self.retries.lock().unwrap().push(error.message.clone());
+        self.answers.retry(error)
+    }
+    fn supports_hidden(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_secret_prompt_never_repeats_an_answer_its_validator_rejected() {
+    fn rejecting(prompt: Prompt) -> Prompt {
+        prompt.validate(|text| {
+            if text == "hunter2" {
+                Err(fujo::CliError::validation(
+                    "CONSTRAINT_VIOLATED",
+                    format!("Rejected {text}"),
+                ))
+            } else {
+                Ok(())
+            }
+        })
+    }
+    let secrets = || {
+        [
+            rejecting(Prompt::password("Token")),
+            rejecting(Prompt::input("Token").secret()),
+        ]
+    };
+    let argv = [] as [&str; 0];
+
+    // A question asked by a handler.
+    for prompt in secrets() {
+        let engine = Recording::new(["hunter2".into(), "ok".into()]);
+        let session = PromptSession::new(Some(engine.clone()));
+        assert_eq!(session.ask::<String>(&prompt).unwrap(), "ok");
+        assert_eq!(engine.retries().len(), 1);
+        assert!(
+            !engine.retries()[0].contains("hunter2"),
+            "{:?}",
+            engine.retries()
+        );
+        // Every answer rejected: the final error hides it too.
+        let engine = Recording::new(["hunter2".into()]);
+        let error = PromptSession::new(Some(engine.clone()))
+            .ask::<String>(&prompt)
+            .unwrap_err();
+        assert_eq!(error.code, "PROMPT_INVALID");
+        assert!(!format!("{error:?}{:?}", engine.retries()).contains("hunter2"));
+        let error = prompt.normalize_answer(Some("hunter2".into())).unwrap_err();
+        assert!(!format!("{error:?}").contains("hunter2"), "{error:?}");
+    }
+
+    // A prompt that resolves an input, attached or chosen for one run.
+    for prompt in secrets() {
+        let attached = Command::new("login").flag(flag::string("token").prompt(prompt.clone()));
+        let chosen = Command::new("login")
+            .flag(flag::string("token"))
+            .interactive(move |_| Ok(BTreeMap::from([("token".into(), Some(prompt.clone()))])));
+        for command in [attached, chosen] {
+            for answers in [vec!["hunter2".into(), "ok".into()], vec!["hunter2".into()]] {
+                for mode in [&[][..], &["--json"]] {
+                    let engine = Recording::new(answers.clone());
+                    let mut options = RunOptions::default();
+                    options.resolve.prompter = Some(engine.clone());
+                    let result = noop(command.clone()).execute(mode.iter().copied(), options);
+                    assert_eq!(engine.retries().len(), 1);
+                    let shown = format!("{result:?}{:?}", engine.retries());
+                    assert!(!shown.contains("hunter2"), "{shown}");
+                }
+            }
+        }
+    }
+
+    // An ordinary prompt keeps the validator's words.
+    let engine = Recording::new(["hunter2".into(), "ok".into()]);
+    let session = PromptSession::new(Some(engine.clone()));
+    let name = session.ask::<String>(&rejecting(Prompt::input("Name")));
+    assert_eq!(name.unwrap(), "ok");
+    assert_eq!(engine.retries(), ["Rejected hunter2"]);
+    let engine = Recording::new(["hunter2".into(), "ok".into()]);
+    let mut options = RunOptions::default();
+    options.resolve.prompter = Some(engine.clone());
+    let name = flag::string("name").prompt(rejecting(Prompt::input("Name")));
+    let result = noop(Command::new("x").flag(name)).execute(argv, options);
+    assert!(result.error.is_none(), "{:?}", result.error);
+    assert_eq!(engine.retries(), ["Rejected hunter2"]);
+}

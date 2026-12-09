@@ -144,6 +144,9 @@ Fujo also differs in behavior:
 - A custom prompt engine is asked a password prompt only when its
   `supports_hidden()` returns `true`. DreamCLI passes password prompts to any
   custom engine.
+- A password or secret prompt whose validator rejects an answer shows a
+  generic message. DreamCLI prints the validator's message, which can quote the
+  secret.
 - The terminal size is read once when a run starts. Concurrent activities do
   not follow later resizes, and print static lines when the size is unknown.
 - Completion scripts do not complete `--help=<topic>` values.

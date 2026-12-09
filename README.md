@@ -490,6 +490,8 @@ Blank confirmation uses its configured default, or `true`.
 `Prompt::input(...).validate(...)` checks answers. Terminal prompts retry invalid
 answers. Scripted prompts retry until their answers run out, then fall back.
 Prompt defaults bypass the answer validator. Cancellation exits with code 130.
+A password or secret prompt shows `Please enter a valid value.` in place of the
+validator's message, which could quote the rejected answer.
 
 `Prompt::password(...)` hides typed text, keeps the answer exactly as typed, and
 marks the input sensitive, and so does any prompt marked `.secret()`. A password

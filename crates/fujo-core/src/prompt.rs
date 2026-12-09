@@ -171,6 +171,9 @@ impl Prompt {
         self.max = Some(max);
         self
     }
+    /// Check each text answer. A rejection's message is shown before the
+    /// prompt asks again, except on a password or secret prompt, which shows
+    /// a generic message so the answer is never repeated.
     pub fn validate(
         mut self,
         validate: impl Fn(&str) -> Result<()> + Send + Sync + 'static,
@@ -180,6 +183,10 @@ impl Prompt {
     }
     fn text(&self) -> bool {
         matches!(self.kind, PromptKind::Input | PromptKind::Password)
+    }
+    /// Whether the answer is a secret.
+    fn hidden(&self) -> bool {
+        self.secret || self.kind == PromptKind::Password
     }
     pub(crate) fn has_validator(&self) -> bool {
         self.validator.is_some()
@@ -239,7 +246,13 @@ impl Prompt {
                 if let Some(validate) = &self.validator
                     && let Err(error) = validate(text)
                 {
-                    return Prepared::Retry(error.message);
+                    // The validator's words may quote the answer, and a
+                    // rejection is shown to whoever is at the terminal.
+                    return Prepared::Retry(if self.hidden() {
+                        "Please enter a valid value.".into()
+                    } else {
+                        error.message
+                    });
                 }
                 Prepared::Value(Value::String(text.to_owned()))
             }
