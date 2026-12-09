@@ -50,6 +50,15 @@ enum Mode {
     BlockedFlags,
 }
 type Lookup<'a> = BTreeMap<String, (&'a InputSchema, bool)>;
+/// The command a line of words reaches.
+struct Reached {
+    /// The command with the flags it inherits.
+    schema: CommandSchema,
+    /// The words left once the command names are taken out.
+    tokens: Vec<String>,
+    /// Canonical names of the commands that lead to it.
+    route: Vec<String>,
+}
 struct Position<'a> {
     schema: &'a CommandSchema,
     lookup: Lookup<'a>,
@@ -146,24 +155,26 @@ impl Cli {
         };
         let words = &words[skip..];
         if mode == Some(Mode::BlockedFlags) {
-            let blocked = self.invocation_for(words, options).ok().flatten().and_then(
-                |(schema, tokens, _)| {
-                    let position = position(self.schema(), &schema, &tokens, None, options)?;
+            let blocked = self
+                .invocation_for(words, options)
+                .ok()
+                .flatten()
+                .and_then(|found| {
+                    let position =
+                        position(self.schema(), &found.schema, &found.tokens, None, options)?;
                     Some(blocked(&position).into_iter().collect())
-                },
-            );
+                });
             return Reply::of(blocked.unwrap_or_default());
         }
         self.complete_values(words, options, env, mode.unwrap_or(Mode::All))
     }
-    /// The matched command with inherited flags, its remaining arguments, and
-    /// the canonical names of the commands that lead to it. `Err` means the
-    /// words must not be completed at all.
+    /// The command the words reach. `Err` means the words must not be
+    /// completed at all.
     fn invocation_for(
         &self,
         words: &[String],
         options: ParseOptions,
-    ) -> Result<Option<(CommandSchema, Vec<String>, Vec<String>)>, ()> {
+    ) -> Result<Option<Reached>, ()> {
         let tokens: Vec<OsString> = words.iter().map(OsString::from).collect();
         let owned = parse::hyphen_operands(&tokens, &self.all_flags(), options);
         let mut args = Args { tokens, owned };
@@ -174,18 +185,20 @@ impl Cli {
             return Err(());
         }
         crate::cli::strip_modes(&mut args, &self.schema().builtins, &mut Default::default());
-        Ok(self.invocation(&args, options).ok().flatten().map(|found| {
-            (
-                found.schema,
-                found
+        Ok(self
+            .invocation(&args, options)
+            .ok()
+            .flatten()
+            .map(|found| Reached {
+                schema: found.schema,
+                tokens: found
                     .args
                     .tokens
                     .iter()
                     .map(|token| token.to_string_lossy().into_owned())
                     .collect(),
-                found.route,
-            )
-        }))
+                route: found.route,
+            }))
     }
     fn complete_values(
         &self,
@@ -197,7 +210,11 @@ impl Cli {
         let Some((cursor, before)) = words.split_last() else {
             return Reply::fallback();
         };
-        let (schema, tokens, route) = match self.invocation_for(before, options) {
+        let Reached {
+            schema,
+            tokens,
+            route,
+        } = match self.invocation_for(before, options) {
             // `--config` with `--no-config` is an error, so nothing completes.
             Err(()) => return Reply::of(vec![]),
             Ok(None) => return Reply::fallback(),
