@@ -128,25 +128,24 @@ impl Cli {
         };
         let words = &words[skip..];
         if mode == Some(Mode::BlockedFlags) {
-            let blocked =
-                self.invocation_for(words, options)
-                    .ok()
-                    .flatten()
-                    .and_then(|(schema, tokens)| {
-                        let position = position(&schema, &tokens, None, options)?;
-                        Some(blocked(&position).into_iter().collect())
-                    });
+            let blocked = self.invocation_for(words, options).ok().flatten().and_then(
+                |(schema, tokens, _)| {
+                    let position = position(&schema, &tokens, None, options)?;
+                    Some(blocked(&position).into_iter().collect())
+                },
+            );
             return Reply::of(blocked.unwrap_or_default());
         }
         self.complete_values(words, options, env, mode.unwrap_or(Mode::All))
     }
-    /// The matched command with inherited flags, and its remaining arguments.
-    /// `Err` means the words must not be completed at all.
+    /// The matched command with inherited flags, its remaining arguments, and
+    /// the canonical names of the commands that lead to it. `Err` means the
+    /// words must not be completed at all.
     fn invocation_for(
         &self,
         words: &[String],
         options: ParseOptions,
-    ) -> Result<Option<(CommandSchema, Vec<String>)>, ()> {
+    ) -> Result<Option<(CommandSchema, Vec<String>, Vec<String>)>, ()> {
         let tokens: Vec<OsString> = words.iter().map(OsString::from).collect();
         let owned = parse::hyphen_operands(&tokens, &self.all_flags(), options);
         let mut args = Args { tokens, owned };
@@ -166,6 +165,7 @@ impl Cli {
                     .iter()
                     .map(|token| token.to_string_lossy().into_owned())
                     .collect(),
+                found.route,
             )
         }))
     }
@@ -179,7 +179,7 @@ impl Cli {
         let Some((cursor, before)) = words.split_last() else {
             return Reply::fallback();
         };
-        let (schema, tokens) = match self.invocation_for(before, options) {
+        let (schema, tokens, route) = match self.invocation_for(before, options) {
             // `--config` with `--no-config` is an error, so nothing completes.
             Err(()) => return Reply::of(vec![]),
             Ok(None) => return Reply::fallback(),
@@ -190,12 +190,6 @@ impl Cli {
         };
         // Which command's children are offered beside a first positional.
         let children = || -> Vec<String> {
-            let route = self
-                .invocation_for(before, options)
-                .ok()
-                .flatten()
-                .map(|_| self.route_of(before, options))
-                .unwrap_or_default();
             let mut commands = self.schema().commands.as_slice();
             for name in &route {
                 match commands.iter().find(|command| &command.name == name) {
@@ -296,7 +290,7 @@ impl Cli {
         };
         let request = CompletionRequest {
             prefix,
-            command_path: &self.route_of(before, options),
+            command_path: &route,
             input: &input.name,
             argv: before,
             env,
@@ -316,21 +310,6 @@ impl Cli {
                 })
                 .collect(),
         )
-    }
-    /// Canonical names of the matched commands.
-    fn route_of(&self, words: &[String], options: ParseOptions) -> Vec<String> {
-        let tokens: Vec<OsString> = words.iter().map(OsString::from).collect();
-        let owned = parse::hyphen_operands(&tokens, &self.all_flags(), options);
-        let mut args = Args { tokens, owned };
-        if self.schema().config {
-            let _ = crate::cli::extract_config(&mut args, self.schema().no_config_flag);
-        }
-        crate::cli::strip_modes(&mut args, &self.schema().builtins, &mut Default::default());
-        self.invocation(&args, options)
-            .ok()
-            .flatten()
-            .map(|found| found.route)
-            .unwrap_or_default()
     }
 }
 /// Walk the words before the cursor. `None` means they do not parse, so the
