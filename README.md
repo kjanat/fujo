@@ -511,7 +511,9 @@ A scripted or custom engine can answer an input prompt with a value in the
 input's own type, such as a number. A prompt validator accepts only text. Text
 that answers a multiselect prompt for an `array` input splits like its
 environment value. An input prompt for an `enumeration` input offers its values
-as choices and asks again after an answer that is not one of them.
+as choices and asks again after an answer that is not one of them. A prompt
+that lists its own choices is checked against those instead; an answer outside
+the enumeration then fails with `INVALID_ENUM`.
 
 Handlers ask follow-up questions with `ctx.ask(&prompt)`:
 
@@ -666,7 +668,8 @@ exports that command's definition. Neither runs actions nor reads bound input
 sources. Help and completions use kebab-case names only when the parser accepts
 them. `RunOptions.help` selects alphabetical or declaration order;
 `HelpOptions::sort_flags` accepts a custom comparator, which decides the order.
-A `flag_order` set for the run drops a comparator inherited from the CLI.
+`HelpOptions::flag_order(...)` on a run drops a comparator inherited from the
+CLI. Setting the `flag_order` field alone keeps it.
 
 Help can be organized on the command:
 

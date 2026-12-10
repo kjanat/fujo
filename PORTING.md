@@ -134,7 +134,8 @@ Fujo also differs in behavior:
   to show.
 - Help keeps Fujo's layout. Groups, topics, details, and constraints appear as
   sections of that layout, so text differs from DreamCLI's.
-- A run's `flag_order` drops a `sort_flags` comparator inherited from the CLI.
+- `HelpOptions::flag_order(...)` on a run drops a `sort_flags` comparator
+  inherited from the CLI. Setting the `flag_order` field alone keeps it.
 - A missing required input reports `Required --name is missing`. The suggestion
   names the command line, stdin, environment, and configuration sources that
   can supply it, as DreamCLI's does. It never names a prompt: a flag with a
@@ -149,6 +150,8 @@ Fujo also differs in behavior:
   secret.
 - An input prompt for an enum input asks again after an answer that is not one
   of the values. DreamCLI accepts the answer and fails with `INVALID_ENUM`.
+  A prompt that lists its own choices is checked against those instead, so an
+  answer outside the enum still fails with `INVALID_ENUM`.
 - The terminal size is read once when a run starts. Concurrent activities do
   not follow later resizes, and print static lines when the size is unknown.
 - Completion scripts do not complete `--help=<topic>` values.
