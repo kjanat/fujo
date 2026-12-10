@@ -37,7 +37,7 @@ across five crates.
 - Output reports the terminal size, pretty-prints JSON when stdout is a
   terminal, draws concurrent activities, and finishes a spinner from a result.
   JSON mode and `TableFormat::Json` stay one compact line, even on a terminal.
-- Prompts include hidden passwords, trim and empty-answer policies, selection
+- Prompts include hidden input, trim and empty-answer policies, selection
   bounds, an attempt limit, and questions asked from a handler.
 - Completions offer static suggestions, call the program for dynamic
   candidates through `__complete`, and hide flags that a constraint rules out.
@@ -142,10 +142,12 @@ Fujo also differs in behavior:
   prompt and no other binding gets `Provide --name <value>` alone. It names only
   the first of several environment variables: for `.env("A").env("B")` it says
   `set A`, although either variable supplies the value.
-- A custom prompt engine is asked a password prompt only when its
-  `supports_hidden()` returns `true`. DreamCLI passes password prompts to any
-  custom engine.
-- A password or secret prompt whose validator rejects an answer shows a
+- The hidden-input prompt is `Prompt::hidden` and `PromptKind::Hidden`, and a
+  definition reports its kind as `hidden`. DreamCLI calls it `password`.
+- A custom prompt engine is asked a hidden prompt only when its
+  `supports_hidden()` returns `true`. DreamCLI passes its `password` prompts to
+  any custom engine.
+- A hidden or secret prompt whose validator rejects an answer shows a
   generic message. DreamCLI prints the validator's message, which can quote the
   secret.
 - An input prompt for an enum input asks again after an answer that is not one

@@ -1534,7 +1534,7 @@ fn inspect_reports_completion_requests() {
 #[test]
 fn a_password_prompt_is_hidden_exact_and_sensitive() {
     let token = flag::string("token")
-        .prompt(Prompt::password("Token"))
+        .prompt(Prompt::hidden("Token"))
         .required();
     assert!(token.schema().sensitive);
     let app = || noop(Command::new("login").flag(token.clone()));
@@ -1558,10 +1558,10 @@ fn a_password_prompt_is_hidden_exact_and_sensitive() {
     let definition = noop(Command::new("login").flag(token.clone())).definition();
     assert_eq!(
         definition["default"]["flags"][0]["prompt"]["kind"],
-        "password"
+        "hidden"
     );
     assert_eq!(definition["default"]["flags"][0]["sensitive"], true);
-    let mismatched = flag::boolean("yes").prompt(Prompt::password("Sure"));
+    let mismatched = flag::boolean("yes").prompt(Prompt::hidden("Sure"));
     assert_eq!(
         code(
             &noop(Command::new("x").flag(mismatched))
@@ -1700,7 +1700,7 @@ fn handlers_ask_questions_through_a_session() {
                 Choice::new("key", "Security key"),
             ],
         ))?;
-        let code: String = ctx.ask(&Prompt::password("Code"))?;
+        let code: String = ctx.ask(&Prompt::hidden("Code"))?;
         let remember: bool = ctx.ask(&Prompt::confirm("Remember this device?"))?;
         let note: String = ctx.ask(&Prompt::input("Note"))?;
         ctx.out.log(format!("{method} {code} {remember} [{note}]"));
@@ -1775,11 +1775,9 @@ fn a_session_answers_one_question_at_a_time() {
         session.ask::<String>(&Prompt::input("Name")).unwrap(),
         "typed"
     );
-    let error = session
-        .ask::<String>(&Prompt::password("Token"))
-        .unwrap_err();
+    let error = session.ask::<String>(&Prompt::hidden("Token")).unwrap_err();
     assert_eq!(error.code, "PROMPT_UNSUPPORTED");
-    assert_eq!(error.message, "Hidden password input is unavailable");
+    assert_eq!(error.message, "Hidden input is unavailable");
 }
 
 // --- Help fixes
@@ -2093,7 +2091,7 @@ fn an_interactive_password_override_marks_the_input_sensitive() {
             .interactive(|_| {
                 Ok(BTreeMap::from([(
                     "token".into(),
-                    Some(Prompt::password("Token")),
+                    Some(Prompt::hidden("Token")),
                 )]))
             })
             .action(|_| Ok(())),
@@ -2176,7 +2174,7 @@ fn a_schema_input_prompt_hands_a_native_answer_to_the_decoder() {
         .unwrap();
     assert_eq!(resolved.get(&checked).unwrap(), 1.0);
     // Passwords and handler questions stay text.
-    let token = flag::string("token").prompt(Prompt::password("Token"));
+    let token = flag::string("token").prompt(Prompt::hidden("Token"));
     let result = noop(Command::new("x").flag(token)).execute(argv, prompted([json!(42).into()]));
     assert_eq!((code(&result), result.exit_code), ("PROMPT_INVALID", 2));
     let session = PromptSession::new(Some(Arc::new(TestPrompter::new([json!(42).into()]))));
@@ -2240,12 +2238,10 @@ fn hidden_input_is_opt_in_for_prompt_engines() {
         session.ask::<String>(&Prompt::input("Name")).unwrap(),
         "typed in the clear"
     );
-    let error = session
-        .ask::<String>(&Prompt::password("Token"))
-        .unwrap_err();
+    let error = session.ask::<String>(&Prompt::hidden("Token")).unwrap_err();
     assert_eq!(error.code, "PROMPT_UNSUPPORTED");
     let token = flag::string("token")
-        .prompt(Prompt::password("Secret"))
+        .prompt(Prompt::hidden("Secret"))
         .default("fallback".into());
     let mut options = RunOptions::default();
     options.resolve.prompter = Some(engine.clone());
@@ -2313,7 +2309,7 @@ fn a_session_reports_one_outcome_for_a_rejected_answer() {
 fn a_type_mismatch_never_quotes_a_secret_answer() {
     let session =
         |answer: &str| PromptSession::new(Some(Arc::new(TestPrompter::new([answer.into()]))));
-    for prompt in [Prompt::password("Token"), Prompt::input("Token").secret()] {
+    for prompt in [Prompt::hidden("Token"), Prompt::input("Token").secret()] {
         let error = session("hunter2").ask::<bool>(&prompt).unwrap_err();
         assert_eq!(error.code, "PROMPT_TYPE_MISMATCH");
         assert_eq!(
@@ -2335,7 +2331,7 @@ fn a_type_mismatch_never_quotes_a_secret_answer() {
     );
     // Nothing a handler's failed question prints carries the secret.
     let app = Cli::new("auth").default(Command::new("login").inputs(()).action(|ctx, (), ()| {
-        let _: bool = ctx.ask(&Prompt::password("Token"))?;
+        let _: bool = ctx.ask(&Prompt::hidden("Token"))?;
         Ok(())
     }));
     let result = app.execute([] as [&str; 0], prompted(["hunter2".into()]));
@@ -2721,7 +2717,7 @@ fn an_interactive_secret_prompt_redacts_an_error_kept_from_before_it() {
     assert!(plain.stderr.contains("Rejected hunter2"), "{plain:?}");
     // A prompt attached to the declaration redacts them.
     let declared = run(
-        rejecting(flag::string("token").prompt(Prompt::password("Token"))),
+        rejecting(flag::string("token").prompt(Prompt::hidden("Token"))),
         None,
         &[],
     );
@@ -2729,7 +2725,7 @@ fn an_interactive_secret_prompt_redacts_an_error_kept_from_before_it() {
     assert_eq!(expected.message, "Invalid value for --token: [redacted]");
     assert_eq!(expected.code, "CONSTRAINT_VIOLATED");
     assert_eq!(expected.details, Some(json!({ "flag": "token" })));
-    for prompt in [Prompt::password("Token"), Prompt::input("Token").secret()] {
+    for prompt in [Prompt::hidden("Token"), Prompt::input("Token").secret()] {
         for argv in [&[][..], &["--json"]] {
             let result = run(rejecting(flag::string("token")), Some(prompt.clone()), argv);
             assert!(!format!("{result:?}").contains("hunter2"), "{result:?}");
@@ -2781,7 +2777,7 @@ fn an_interactive_secret_prompt_redacts_every_failure_of_its_input() {
             .flag(rejected("region", "REGION"))
             .flag(rejected("token", "TOKEN")),
         "token",
-        Prompt::password("Token"),
+        Prompt::hidden("Token"),
     )
     .execute(argv, env(&[("REGION", "eu-1"), ("TOKEN", "hunter2")]))
     .error
@@ -2819,7 +2815,7 @@ fn an_interactive_secret_prompt_redacts_every_failure_of_its_input() {
         options.resolve.filesystem = Some(Arc::new(Unreadable));
         options
     };
-    let declared = noop(Command::new("app").flag(checked().prompt(Prompt::password("Key file"))))
+    let declared = noop(Command::new("app").flag(checked().prompt(Prompt::hidden("Key file"))))
         .execute(argv, options())
         .error
         .unwrap();
@@ -2827,7 +2823,7 @@ fn an_interactive_secret_prompt_redacts_every_failure_of_its_input() {
     let chosen = choosing(
         Command::new("app").flag(checked()),
         "keyfile",
-        Prompt::password("Key file"),
+        Prompt::hidden("Key file"),
     )
     .execute(argv, options())
     .error
@@ -3216,7 +3212,7 @@ fn a_secret_prompt_never_repeats_an_answer_its_validator_rejected() {
     }
     let secrets = || {
         [
-            rejecting(Prompt::password("Token")),
+            rejecting(Prompt::hidden("Token")),
             rejecting(Prompt::input("Token").secret()),
         ]
     };

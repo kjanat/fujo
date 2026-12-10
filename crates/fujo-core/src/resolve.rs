@@ -212,22 +212,22 @@ pub fn resolve(
         let chosen = interactive
             .get(&input.name)
             .filter(|_| input.surface == Surface::Flag);
-        // A password or secret prompt chosen for this run makes the input
+        // A hidden or secret prompt chosen for this run makes the input
         // sensitive, as `Input::prompt` does for one attached to the declaration.
-        let password = matches!(chosen, Some(Some(prompt)) if prompt.kind == PromptKind::Password || prompt.secret);
+        let hidden = matches!(chosen, Some(Some(prompt)) if prompt.kind == PromptKind::Hidden || prompt.secret);
         let values = if input.surface == Surface::Flag {
             &mut resolved.flags
         } else {
             &mut resolved.args
         };
         if let Some(value) = values.get_mut(&input.name) {
-            value.sensitive |= password;
+            value.sensitive |= hidden;
             continue;
         }
         if let Some(&index) = hard_errors.get(&(input.surface as u8, input.name.clone())) {
             // The failure was worded before the prompt was chosen. It stands,
             // and the rejected value is neither read again nor asked for.
-            if password {
+            if hidden {
                 redact(input, &mut errors[index], options);
             }
             continue;
@@ -235,7 +235,7 @@ pub fn resolve(
         let mut input = input.clone();
         if let Some(prompt) = chosen {
             input.declaration.prompt = prompt.clone();
-            input.declaration.sensitive |= password;
+            input.declaration.sensitive |= hidden;
         }
         match resolve_input(&input, None, options, true) {
             Ok(Some((value, source))) => record(&mut resolved, &input, value, source),
@@ -489,7 +489,7 @@ fn resolve_input(
             Kind::Enum => matches!(prompt.kind, PromptKind::Input | PromptKind::Select),
             Kind::String | Kind::Path => matches!(
                 prompt.kind,
-                PromptKind::Input | PromptKind::Select | PromptKind::Password
+                PromptKind::Input | PromptKind::Select | PromptKind::Hidden
             ),
             _ => prompt.kind == PromptKind::Input,
         };
@@ -508,15 +508,15 @@ fn resolve_input(
                 .collect();
         }
         // An unanswered or rejected prompt falls through to the default. A
-        // password has no default worth guessing, so it ends the run instead.
-        let password = prompt.kind == PromptKind::Password;
+        // hidden prompt has no default worth guessing, so it ends the run instead.
+        let hidden = prompt.kind == PromptKind::Hidden;
         let prepare = |answer| prepare_answer(input, &prompt, answer);
         let answer = match crate::prompt::present_with(engine.as_ref(), &prompt, prepare)? {
             crate::prompt::Asked::Value(value) => Some(value),
-            crate::prompt::Asked::Unanswered if password => {
+            crate::prompt::Asked::Unanswered if hidden => {
                 return Err(crate::prompt::cancelled());
             }
-            crate::prompt::Asked::Invalid if password => return Err(crate::prompt::invalid()),
+            crate::prompt::Asked::Invalid if hidden => return Err(crate::prompt::invalid()),
             _ => None,
         };
         if let Some(value) = answer {

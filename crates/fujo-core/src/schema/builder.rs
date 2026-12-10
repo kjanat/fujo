@@ -233,7 +233,7 @@ impl<T, P, S> Input<T, P, S> {
         let schema = self.schema_mut();
         // A hidden answer must not be echoed back through diagnostics either.
         schema.declaration.sensitive |=
-            prompt.kind == crate::prompt::PromptKind::Password || prompt.secret;
+            prompt.kind == crate::prompt::PromptKind::Hidden || prompt.secret;
         schema.declaration.prompt = Some(prompt);
         self
     }
