@@ -107,7 +107,11 @@ impl HelpOptions {
     /// let app = Cli::new("app")
     ///     .help(narrow)
     ///     .default(Command::new("app").describe("Print one line of text").action(|_| Ok(())));
-    /// let help = |help| app.execute(["--help"], { let mut v = RunOptions::default(); v.help = help; v }).stdout;
+    /// let help = |help| {
+    ///     let mut options = RunOptions::default();
+    ///     options.help = help;
+    ///     app.execute(["--help"], options).stdout
+    /// };
     /// assert!(help(HelpOptions::default()).contains("Print one line of\ntext"));
     /// assert!(help(HelpOptions::default().width(80)).contains("Print one line of text"));
     /// ```

@@ -95,12 +95,12 @@ fn into_result_moves_the_error_out() {
 fn run_options_debug_lists_the_printable_fields() {
     let text = format!("{:?}", RunOptions::default());
     assert!(
-        text.starts_with("{ let mut v = ; v.output = OutputOptions"),
+        text.starts_with("RunOptions { output: OutputOptions"),
         "{text}"
     );
     assert!(text.contains("parse: ParseOptions"), "{text}");
     assert!(text.contains("help: HelpOptions"), "{text}");
-    assert!(text.ends_with("channel: None; v }"), "{text}");
+    assert!(text.ends_with("channel: None, .. }"), "{text}");
 }
 
 #[test]

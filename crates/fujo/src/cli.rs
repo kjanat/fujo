@@ -136,7 +136,11 @@ impl std::fmt::Debug for Cli {
 }
 pub fn cli(name: &str) -> Cli {
     Cli {
-        schema: ProgramSchema::new(name),
+        schema: {
+            let mut schema = ProgramSchema::new(name);
+            schema.builtins = Builtins::default();
+            schema
+        },
         commands: vec![],
         default: None,
         plugins: vec![],
