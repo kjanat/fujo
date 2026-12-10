@@ -123,7 +123,7 @@ fn login() -> Command {
         .describe("Server to sign in to");
     let token = flag::string("token")
         .env_derived()
-        .prompt(Prompt::password("Access token"))
+        .prompt(Prompt::hidden("Access token"))
         .required()
         .describe("Access token");
     let mirrors = flag::array("mirror", value::string())

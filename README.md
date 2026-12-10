@@ -491,19 +491,19 @@ Blank confirmation uses its configured default, or `true`.
 `Prompt::input(...).validate(...)` checks answers. Terminal prompts retry invalid
 answers. Scripted prompts retry until their answers run out, then fall back.
 Prompt defaults bypass the answer validator. Cancellation exits with code 130.
-A password or secret prompt shows `Please enter a valid value.` in place of the
+A hidden or secret prompt shows `Please enter a valid value.` in place of the
 validator's message, which could quote the rejected answer.
 
-`Prompt::password(...)` hides typed text, keeps the answer exactly as typed, and
-marks the input sensitive, and so does any prompt marked `.secret()`. A password
+`Prompt::hidden(...)` hides typed text, keeps the answer exactly as typed, and
+marks the input sensitive, and so does any prompt marked `.secret()`. A hidden
 or secret prompt returned by `.interactive()` marks its input sensitive for that
 run, including in a failure reported for a value read before the callback ran.
-A custom `PromptEngine` receives password
+A custom `PromptEngine` receives hidden
 prompts only when its `supports_hidden()` returns `true`. Otherwise the prompt
 fails with `PROMPT_UNSUPPORTED`. Text prompts trim answers unless `.trim(false)`.
 `.empty(EmptyAnswer::Accept)` keeps a blank answer and `EmptyAnswer::Retry`
 asks again. `Prompt::multiselect(...).min(1).max(2)` bounds a selection. A
-prompt stops after ten rejected answers. A password prompt or a handler question
+prompt stops after ten rejected answers. A hidden prompt or a handler question
 then fails with `PROMPT_INVALID`. Any other input prompt falls back to the
 input's default or missing-value handling.
 
@@ -521,7 +521,7 @@ Handlers ask follow-up questions with `ctx.ask(&prompt)`:
 use fujo::{Command, prompt::Prompt};
 
 let login = Command::new("login").inputs(()).action(|ctx, (), ()| {
-    let code: String = ctx.ask(&Prompt::password("Code"))?;
+    let code: String = ctx.ask(&Prompt::hidden("Code"))?;
     if ctx.interactive() && ctx.ask(&Prompt::confirm("Remember this device?"))? {
         ctx.out.info("Device saved");
     }
