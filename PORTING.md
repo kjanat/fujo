@@ -150,8 +150,8 @@ Fujo also differs in behavior:
   secret.
 - An input prompt for an enum input asks again after an answer that is not one
   of the values. DreamCLI accepts the answer and fails with `INVALID_ENUM`.
-  A prompt that lists its own choices is checked against those instead, so an
-  answer outside the enum still fails with `INVALID_ENUM`.
+  A prompt that lists its own choices is checked against those instead, so one
+  of those choices that is not an enum value still fails with `INVALID_ENUM`.
 - The terminal size is read once when a run starts. Concurrent activities do
   not follow later resizes, and print static lines when the size is unknown.
 - Completion scripts do not complete `--help=<topic>` values.

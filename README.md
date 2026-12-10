@@ -512,8 +512,8 @@ input's own type, such as a number. A prompt validator accepts only text. Text
 that answers a multiselect prompt for an `array` input splits like its
 environment value. An input prompt for an `enumeration` input offers its values
 as choices and asks again after an answer that is not one of them. A prompt
-that lists its own choices is checked against those instead; an answer outside
-the enumeration then fails with `INVALID_ENUM`.
+that lists its own choices is checked against those instead; one of those
+choices that is not a value of the enumeration then fails with `INVALID_ENUM`.
 
 Handlers ask follow-up questions with `ctx.ask(&prompt)`:
 
@@ -751,8 +751,9 @@ completer then offers what it declares beside it: its choices, its
 
 Scripts contain this call only when a program declares a completer or a
 constraint that excludes inputs. With such constraints, `--create` no longer
-offers a conflicting `--detach`, and an argument still offers its own values
-beside the remaining flags. `Cli::complete(...)` answers a request
+offers a conflicting `--detach`, and an argument without a completer still
+offers its own values beside the remaining flags. An argument with a completer
+offers what the completer returns. `Cli::complete(...)` answers a request
 in-process for tests, and `Cli::inspect` reports one as
 `Inspection::DynamicCompletion`.
 
