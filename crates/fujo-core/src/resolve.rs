@@ -573,7 +573,8 @@ fn prepare_answer(input: &InputSchema, prompt: &Prompt, answer: Value) -> Prepar
                 && !other.is_string()
                 && !prompt.has_validator() =>
         {
-            if prompt.offers(&answer) {
+            // An enum's decoder reads text only.
+            if prompt.offers(&answer) && input.kind != crate::schema::Kind::Enum {
                 Prepared::Value(answer)
             } else {
                 Prepared::Retry(prompt.off_list())

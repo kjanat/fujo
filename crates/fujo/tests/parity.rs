@@ -3301,6 +3301,12 @@ fn a_text_prompt_on_an_enum_input_asks_again_after_an_answer_off_the_list() {
     let resolved = result.resolved.unwrap();
     assert_eq!(resolved.get(&region).unwrap().as_deref(), Some("us"));
     assert_eq!(retries.len(), 1);
+    // The enum decoder reads text, so a number that spells a value asks again.
+    let digits = flag::enumeration("region", ["7", "us"]).prompt(Prompt::input("Region"));
+    let (result, retries) = ask(&digits, vec![json!(7).into(), "us".into()]);
+    let resolved = result.resolved.unwrap();
+    assert_eq!(resolved.get(&digits).unwrap().as_deref(), Some("us"));
+    assert_eq!(retries.len(), 1);
     // Out of answers, the input falls back like any other rejected prompt.
     let (result, _) = ask(&region, vec!["typo".into()]);
     assert_eq!(result.resolved.unwrap().get(&region).unwrap(), None);
