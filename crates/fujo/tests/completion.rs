@@ -2260,3 +2260,45 @@ fn every_shell_completes_a_cli_wide_flag_before_a_command() {
         }
     }
 }
+
+#[test]
+fn a_bare_boolean_that_stands_for_false_rules_nothing_out() {
+    use fujo::command::Constraint;
+    let quiet = flag::boolean("calm").optional_value(false);
+    let loud = flag::boolean("loud");
+    let app = cli("optdemo").completions().command(
+        command("go")
+            .constrain(Constraint::conflicts(&quiet, &loud))
+            .flag(quiet)
+            .flag(loud),
+    );
+    // `--calm --loud` runs, so `--loud` stays offered.
+    let (code, flags) = ask(&app, &[], &["go", "--calm", "-"]);
+    assert!(
+        code == 1 || flags.contains(&"--loud".to_owned()),
+        "{flags:?}"
+    );
+    assert_eq!(ask(&app, &[], &["go", "--calm", ""]), (1, vec![]));
+    // Spelled out as true, it rules the other flag out.
+    assert_eq!(
+        ask(&app, &[], &["go", "--calm=true", ""]),
+        (1, list(&["--loud"]))
+    );
+}
+
+#[test]
+fn an_output_mode_between_config_and_its_path_keeps_the_command() {
+    let app = cli("cfgdemo")
+        .config(fujo::config::ConfigSettings::new("cfgdemo"))
+        .completions()
+        .command(command("run").flag(flag::string("branch").complete(fixed(&["main", "next"]))));
+    // The run takes `--json` out first and reads `cfg.toml` as the path.
+    assert_eq!(
+        ask(
+            &app,
+            &[],
+            &["--config", "--json", "cfg.toml", "run", "--branch", "ma"]
+        ),
+        (0, list(&["main"]))
+    );
+}

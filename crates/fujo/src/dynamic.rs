@@ -510,7 +510,8 @@ fn record(
             "false" | "0" => false,
             _ => return,
         },
-        _ => !negated,
+        // A bare boolean may stand for `false`.
+        _ => !negated && flag.implicit_value() != Some(&serde_json::Value::Bool(false)),
     };
     active.insert(flag.name.clone(), on);
 }

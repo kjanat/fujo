@@ -878,6 +878,11 @@ impl InputSchema {
     pub fn expects_value(&self) -> bool {
         self.value_arity != ValueArity::None
     }
+    /// The value a flag written without one stands for, when it has an
+    /// optional value that encodes to JSON.
+    pub fn implicit_value(&self) -> Option<&Value> {
+        self.missing_value.as_ref()?.json.as_ref()
+    }
     /// Whether the input has a flag spelling or positional slot.
     pub fn accepts_argv(&self) -> bool {
         self.stdin.is_none_or(|stdin| stdin.argv)
