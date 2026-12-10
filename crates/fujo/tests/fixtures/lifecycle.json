@@ -1,5 +1,5 @@
 {
-	"sourceCommit": "f87c1672e10b27c066524a0715bfea0f714dd5bc",
+	"sourceCommit": "8aa25ee85f78f2adba105c82e54cf79952db6aed",
 	"fixtures": [
 		{
 			"name": "success",
@@ -128,7 +128,7 @@
 			"code": "FAILED",
 			"stdout": "",
 			"starts": 1,
-			"finishes": 0
+			"finishes": 1
 		},
 		{
 			"name": "json",
@@ -160,6 +160,216 @@
 			"trace": [],
 			"exitCode": 2,
 			"code": "REQUIRED_FLAG",
+			"stdout": "",
+			"starts": 0,
+			"finishes": 0
+		},
+		{
+			"name": "constraint-none",
+			"argv": [],
+			"env": {},
+			"trace": [],
+			"exitCode": 0,
+			"code": null,
+			"stdout": "ok\n",
+			"starts": 0,
+			"finishes": 0
+		},
+		{
+			"name": "constraint-conflict",
+			"argv": [
+				"--plain",
+				"--yaml"
+			],
+			"env": {},
+			"trace": [],
+			"exitCode": 1,
+			"code": "CONFLICTING_FLAGS",
+			"stdout": "",
+			"starts": 0,
+			"finishes": 0
+		},
+		{
+			"name": "constraint-conflict-false",
+			"argv": [
+				"--plain=false",
+				"--yaml"
+			],
+			"env": {},
+			"trace": [],
+			"exitCode": 0,
+			"code": null,
+			"stdout": "ok\n",
+			"starts": 0,
+			"finishes": 0
+		},
+		{
+			"name": "constraint-requires-missing",
+			"argv": [
+				"--until",
+				"x"
+			],
+			"env": {},
+			"trace": [],
+			"exitCode": 1,
+			"code": "MISSING_DEPENDENT_FLAG",
+			"stdout": "",
+			"starts": 0,
+			"finishes": 0
+		},
+		{
+			"name": "constraint-requires-met",
+			"argv": [
+				"--until",
+				"x",
+				"--since",
+				"y"
+			],
+			"env": {},
+			"trace": [],
+			"exitCode": 0,
+			"code": null,
+			"stdout": "ok\n",
+			"starts": 0,
+			"finishes": 0
+		},
+		{
+			"name": "constraint-group-partial",
+			"argv": [
+				"--user",
+				"a"
+			],
+			"env": {},
+			"trace": [],
+			"exitCode": 1,
+			"code": "INCOMPLETE_INPUT_GROUP",
+			"stdout": "",
+			"starts": 0,
+			"finishes": 0
+		},
+		{
+			"name": "constraint-group-env",
+			"argv": [],
+			"env": {
+				"DEMO_USER": "a"
+			},
+			"trace": [],
+			"exitCode": 1,
+			"code": "INCOMPLETE_INPUT_GROUP",
+			"stdout": "",
+			"starts": 0,
+			"finishes": 0
+		},
+		{
+			"name": "constraint-group-env-met",
+			"argv": [
+				"--password",
+				"p"
+			],
+			"env": {
+				"DEMO_USER": "a"
+			},
+			"trace": [],
+			"exitCode": 0,
+			"code": null,
+			"stdout": "ok\n",
+			"starts": 0,
+			"finishes": 0
+		},
+		{
+			"name": "constraint-default-ignored",
+			"argv": [
+				"--plain"
+			],
+			"env": {},
+			"trace": [],
+			"exitCode": 0,
+			"code": null,
+			"stdout": "ok\n",
+			"starts": 0,
+			"finishes": 0
+		},
+		{
+			"name": "constraint-most-one",
+			"argv": [
+				"--plain",
+				"--depth",
+				"2"
+			],
+			"env": {},
+			"trace": [],
+			"exitCode": 1,
+			"code": "CONFLICTING_FLAGS",
+			"stdout": "",
+			"starts": 0,
+			"finishes": 0
+		},
+		{
+			"name": "constraint-one-none",
+			"argv": [],
+			"env": {},
+			"trace": [],
+			"exitCode": 1,
+			"code": "EXACTLY_ONE_REQUIRED",
+			"stdout": "",
+			"starts": 0,
+			"finishes": 0
+		},
+		{
+			"name": "constraint-one-both",
+			"argv": [
+				"--file",
+				"a",
+				"--url",
+				"b"
+			],
+			"env": {},
+			"trace": [],
+			"exitCode": 1,
+			"code": "EXACTLY_ONE_REQUIRED",
+			"stdout": "",
+			"starts": 0,
+			"finishes": 0
+		},
+		{
+			"name": "constraint-one-flag",
+			"argv": [
+				"--file",
+				"a"
+			],
+			"env": {},
+			"trace": [],
+			"exitCode": 0,
+			"code": null,
+			"stdout": "ok\n",
+			"starts": 0,
+			"finishes": 0
+		},
+		{
+			"name": "constraint-one-env",
+			"argv": [],
+			"env": {
+				"DEMO_URL": "b"
+			},
+			"trace": [],
+			"exitCode": 0,
+			"code": null,
+			"stdout": "ok\n",
+			"starts": 0,
+			"finishes": 0
+		},
+		{
+			"name": "constraint-one-env-both",
+			"argv": [
+				"--file",
+				"a"
+			],
+			"env": {
+				"DEMO_URL": "b"
+			},
+			"trace": [],
+			"exitCode": 1,
+			"code": "EXACTLY_ONE_REQUIRED",
 			"stdout": "",
 			"starts": 0,
 			"finishes": 0

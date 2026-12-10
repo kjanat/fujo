@@ -3,8 +3,10 @@
 Fujo ports [DreamCLI](https://github.com/kjanat/dreamcli) to Rust. The initial
 reference was commit
 [`f87c1672e10b27c066524a0715bfea0f714dd5bc`](https://github.com/kjanat/dreamcli/commit/f87c1672e10b27c066524a0715bfea0f714dd5bc)
-in `../dreamcli`. Fujo uses Rust types and explicit host interfaces across five
-crates.
+in `../dreamcli`. The current reference is commit
+[`8aa25ee85f78f2adba105c82e54cf79952db6aed`](https://github.com/kjanat/dreamcli/commit/8aa25ee85f78f2adba105c82e54cf79952db6aed),
+which follows DreamCLI 5.7.0. Fujo uses Rust types and explicit host interfaces
+across five crates.
 
 ## Preserved behavior
 
@@ -21,8 +23,26 @@ crates.
   structured errors, configuration, completions, tables, and terminal activities.
 - In-process execution accepts injected environment variables, stdin, prompt
   answers, filesystem access, and output writers.
+- Flags can be variadic, take a separate boolean value, or accept values that
+  start with a dash. Negation accepts kebab-case and camelCase spellings.
+  Handlers can read each flag's occurrences. Inputs can be stdin-only.
+- Environment bindings support a CLI-wide namespace, names derived from the
+  input, absolute names, empty-as-missing values, and indexed families.
+- Commands declare constraints between inputs and checks over all resolved
+  values. Both run before any stage or action.
+- Help supports input groups, advanced flags with `--help=all`, help topics,
+  detail paragraphs, choice lists, flag spelling, and a command header.
+- The CLI supports a configurable short version flag, `--no-config`, argv
+  transforms in plugins, a color option, and inspection without execution.
+- Output reports the terminal size, pretty-prints JSON when stdout is a
+  terminal, draws concurrent activities, and finishes a spinner from a result.
+  JSON mode and `TableFormat::Json` stay one compact line, even on a terminal.
+- Prompts include hidden passwords, trim and empty-answer policies, selection
+  bounds, an attempt limit, and questions asked from a handler.
+- Completions offer static suggestions, call the program for dynamic
+  candidates through `__complete`, and hide flags that a constraint rules out.
 
-Reference tests compare 94 parsing and resolution cases and 11 lifecycle cases
+Reference tests compare 139 parsing and resolution cases and 26 lifecycle cases
 with the recorded DreamCLI revision. CI checks the TypeScript generators before
 running the Rust comparisons. Rust integration tests also cover plugin failures,
 suspension, cancellation, and host operations. The fixtures define the tested
@@ -92,6 +112,61 @@ Process-free runs need injected filesystem access. See the
 use `&Path`, including non-Unicode paths and custom native defaults. Converting a
 positional input with `.variadic()` wraps its scalar default in a one-element
 vector and preserves required-value access.
+
+## Differences from DreamCLI 5.7
+
+These DreamCLI features depend on JavaScript and have no Fujo counterpart:
+
+| DreamCLI                                         | Fujo                                                            |
+| ------------------------------------------------ | --------------------------------------------------------------- |
+| Executable config modules (`configModule()`)     | Config loaders are Rust closures registered on `ConfigSettings` |
+| Standard Schema validators (`.validate(schema)`) | `.check(...)` closures returning `Issue` values                 |
+| `.flags(record)` bulk registration               | Tuples, `inputs!`, and `flags!` bundles                         |
+| `RuntimeAdapter.flush` and Deno adapter fixes    | Output writes through `Write`; `Runtime` covers the host        |
+| Subpath exports and tree-shaking                 | Cargo features and separate crates                              |
+
+Fujo also differs in behavior:
+
+- The parser does not record argv boundaries. `ctx.parse` reports each flag's
+  occurrences with their spelling, position, and negation.
+- A help topic lists the arguments of its group as well as the flags. Help
+  leaves out a constraint that names a stdin-only input, which has no spelling
+  to show.
+- Help keeps Fujo's layout. Groups, topics, details, and constraints appear as
+  sections of that layout, so text differs from DreamCLI's.
+- `HelpOptions::flag_order(...)` on a run drops a `sort_flags` comparator
+  inherited from the CLI. Setting the `flag_order` field alone keeps it.
+- A missing required input reports `Required --name is missing`. The suggestion
+  names the command line, stdin, environment, and configuration sources that
+  can supply it, as DreamCLI's does. It never names a prompt: a flag with a
+  prompt and no other binding gets `Provide --name <value>` alone. It names only
+  the first of several environment variables: for `.env("A").env("B")` it says
+  `set A`, although either variable supplies the value.
+- A custom prompt engine is asked a password prompt only when its
+  `supports_hidden()` returns `true`. DreamCLI passes password prompts to any
+  custom engine.
+- A password or secret prompt whose validator rejects an answer shows a
+  generic message. DreamCLI prints the validator's message, which can quote the
+  secret.
+- An input prompt for an enum input asks again after an answer that is not one
+  of the values. DreamCLI accepts the answer and fails with `INVALID_ENUM`.
+  A prompt that lists its own choices is checked against those instead, so one
+  of those choices that is not an enum value still fails with `INVALID_ENUM`.
+- The terminal size is read once when a run starts. Concurrent activities do
+  not follow later resizes, and print static lines when the size is unknown.
+- Completion scripts do not complete `--help=<topic>` values.
+- During dynamic completion a lone `-` where an argument could go completes
+  flag names. It is not passed to the argument's completer as a value prefix.
+  A flag that is waiting for its value still receives it, and so does an
+  argument after `--`.
+- When a constraint rules out a flag, an empty word at an argument still
+  completes the argument's choices, suggestions, or paths. DreamCLI answers
+  such a word with the allowed flags alone.
+- Dynamic completers are Rust closures that run in the program. Scripts reach
+  them through `<program> __complete`, so the program must be on `PATH`.
+- An indexed env family whose templates or count can name one variable, such
+  as `M{index}1` and `M1{index}`, is a schema error. DreamCLI rejects only
+  identical templates.
 
 ## Optional integrations
 

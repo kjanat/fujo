@@ -548,3 +548,91 @@ fn multi_character_delimiters_resolve_cli_environment_stdin_and_arguments() {
         ["a", "b", "c"]
     );
 }
+
+#[test]
+fn a_negated_short_spelling_takes_no_operand() {
+    use fujo::parse::following_values;
+    use fujo::parse::hyphen_operands;
+    use std::ffi::OsString;
+    let cache = flag::parse::<bool>("cache")
+        .alias("c")
+        .negated_name("x")
+        .allow_hyphen_values();
+    let flags = [cache.clone().into_schema()];
+    let lookup = flag_lookup(&flags, ParseOptions::default());
+    let words = |argv: &[&str]| argv.iter().map(OsString::from).collect::<Vec<_>>();
+    let scan = |argv: &[&str]| {
+        let argv = words(argv);
+        (
+            hyphen_operands(&argv, &flags, ParseOptions::default()),
+            following_values(&argv, 0, &lookup),
+        )
+    };
+    assert_eq!(scan(&["-x", "--help"]), (vec![false, false], 0));
+    // The positive spelling still takes its operand, also behind a negation.
+    assert_eq!(scan(&["-c", "--help"]), (vec![false, true], 1));
+    assert_eq!(scan(&["-xc", "--help"]), (vec![false, true], 1));
+    let app = cli("app")
+        .flag(cache.clone())
+        .command(command("run").action(|ctx| {
+            ctx.out.log("ran");
+            Ok(())
+        }));
+    let help = app.execute(["run", "-x", "--help"], RunOptions::default());
+    assert!(
+        help.stdout.contains("Usage: app run"),
+        "{} {:?}",
+        help.stdout,
+        help.error
+    );
+    // The word after the negation is the command, not a value.
+    let result = app.execute(["-x", "run"], RunOptions::default());
+    assert_eq!(result.stdout, "ran\n", "{:?}", result.error);
+    assert_eq!(result.resolved.unwrap().get(&cache).unwrap(), Some(false));
+    let result = app.execute(["-c", "true", "run"], RunOptions::default());
+    assert_eq!(result.stdout, "ran\n", "{:?}", result.error);
+    assert_eq!(result.resolved.unwrap().get(&cache).unwrap(), Some(true));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hyphen_value_path_flag_takes_a_non_unicode_operand_shaped_like_a_flag() {
+    use fujo::cli::Inspection;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let path = flag::path("path").alias("p").allow_hyphen_values();
+    let name = flag::string("name").allow_hyphen_values();
+    let plain = flag::path("plain");
+    let app = cli("app").default(
+        command("app")
+            .flag(path.clone())
+            .flag(name)
+            .flag(plain)
+            .action(|_| Ok(())),
+    );
+    let bytes = |text: &[u8]| OsString::from_vec(text.to_vec());
+    let inspect = |argv: &[&[u8]]| match app
+        .inspect_os(argv.iter().map(|word| bytes(word)), RunOptions::default())
+    {
+        Inspection::Match(found) => Ok(found.resolved.get(&path).unwrap()),
+        Inspection::CommandError { error, .. } | Inspection::DispatchError { error } => {
+            Err(error.code)
+        }
+        other => panic!("{other:?}"),
+    };
+    for operand in [&b"--\xff"[..], b"--na\xffme=value", b"-\xff"] {
+        let expected = Ok(Some(PathBuf::from(bytes(operand))));
+        assert_eq!(inspect(&[b"--path", operand]), expected, "{operand:?}");
+        assert_eq!(inspect(&[b"-p", operand]), expected, "{operand:?}");
+    }
+    // A flag name, a text value, and a flag without the option still need UTF-8.
+    for argv in [
+        &[&b"--\xff"[..]][..],
+        &[b"--na\xffme=value"],
+        &[b"--name", b"--\xff"],
+        &[b"--plain", b"--\xff"],
+        &[b"--path", b"x", b"--\xff"],
+    ] {
+        assert_eq!(inspect(argv), Err("INVALID_UTF8".into()), "{argv:?}");
+    }
+}

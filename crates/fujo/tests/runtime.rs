@@ -47,7 +47,10 @@ impl Default for Host {
 }
 impl Runtime for Host {
     fn env(&self, name: &str) -> Option<String> {
-        self.queried.lock().unwrap().push(name.into());
+        // Every run consults the color variables. Only input sources are tracked.
+        if !["NO_COLOR", "FORCE_COLOR"].contains(&name) {
+            self.queried.lock().unwrap().push(name.into());
+        }
         self.env.get(name).cloned()
     }
     fn stdin_is_tty(&self) -> bool {

@@ -5,6 +5,8 @@ use crate::parse::Occurrence;
 use crate::parse::Parsed;
 use crate::parse::decode_element;
 use crate::parse::project;
+use crate::prompt::Prepared;
+use crate::prompt::Prompt;
 use crate::prompt::PromptEngine;
 use crate::prompt::PromptKind;
 use crate::schema::Input;
@@ -13,7 +15,9 @@ use crate::schema::Kind;
 use crate::schema::PathType;
 use crate::schema::Presence;
 use crate::schema::Split;
+use crate::schema::StdinWhen;
 use crate::schema::Surface;
+use crate::schema::ValueArity;
 use crate::value::NativeValue;
 use serde::Serialize;
 use serde_json::Value;
@@ -45,6 +49,12 @@ pub struct Provenance {
     pub env_var: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config_path: Option<String>,
+    /// The count variable of an indexed environment family.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<String>,
+    /// The member variables an indexed environment family was read from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env_vars: Option<Vec<String>>,
 }
 impl Provenance {
     fn at(stage: Stage) -> Self {
@@ -54,6 +64,8 @@ impl Provenance {
             trigger: None,
             env_var: None,
             config_path: None,
+            count: None,
+            env_vars: None,
         }
     }
 }
@@ -95,6 +107,8 @@ pub struct SkippedCheck {
 #[derive(Clone, Default)]
 pub struct ResolveOptions {
     pub env: BTreeMap<String, String>,
+    /// Namespace prepended to relative environment variable names.
+    pub env_prefix: Option<String>,
     pub config: Value,
     pub stdin: Option<String>,
     pub prompter: Option<Arc<dyn PromptEngine>>,
@@ -166,7 +180,8 @@ pub fn resolve(
 ) -> Result<Resolved> {
     let mut resolved = Resolved::default();
     let mut errors = vec![];
-    let mut hard_errors = std::collections::BTreeSet::new();
+    // Where each input's first-pass failure sits in `errors`.
+    let mut hard_errors = BTreeMap::new();
     for input in schema.flags.iter().chain(&schema.args) {
         let occurrences = match input.surface {
             Surface::Flag => &parsed.flag_occurrences,
@@ -182,7 +197,7 @@ pub fn resolve(
                 if error.name == crate::error::ErrorKind::Cli {
                     return Err(error);
                 }
-                hard_errors.insert((input.surface as u8, input.name.clone()));
+                hard_errors.insert((input.surface as u8, input.name.clone()), errors.len());
                 errors.push(error);
             }
         }
@@ -194,21 +209,33 @@ pub fn resolve(
         .transpose()?
         .unwrap_or_default();
     for input in schema.flags.iter().chain(&schema.args) {
+        let chosen = interactive
+            .get(&input.name)
+            .filter(|_| input.surface == Surface::Flag);
+        // A password or secret prompt chosen for this run makes the input
+        // sensitive, as `Input::prompt` does for one attached to the declaration.
+        let password = matches!(chosen, Some(Some(prompt)) if prompt.kind == PromptKind::Password || prompt.secret);
         let values = if input.surface == Surface::Flag {
-            &resolved.flags
+            &mut resolved.flags
         } else {
-            &resolved.args
+            &mut resolved.args
         };
-        if values.contains_key(&input.name)
-            || hard_errors.contains(&(input.surface as u8, input.name.clone()))
-        {
+        if let Some(value) = values.get_mut(&input.name) {
+            value.sensitive |= password;
+            continue;
+        }
+        if let Some(&index) = hard_errors.get(&(input.surface as u8, input.name.clone())) {
+            // The failure was worded before the prompt was chosen. It stands,
+            // and the rejected value is neither read again nor asked for.
+            if password {
+                redact(input, &mut errors[index], options);
+            }
             continue;
         }
         let mut input = input.clone();
-        if input.surface == Surface::Flag
-            && let Some(prompt) = interactive.get(&input.name)
-        {
+        if let Some(prompt) = chosen {
             input.declaration.prompt = prompt.clone();
+            input.declaration.sensitive |= password;
         }
         match resolve_input(&input, None, options, true) {
             Ok(Some((value, source))) => record(&mut resolved, &input, value, source),
@@ -255,9 +282,13 @@ pub fn resolve(
                 Surface::Arg => resolved.args.get(&input.name),
             };
             if let Some(value) = value
-                && let Err(error) =
+                && let Err(mut error) =
                     validate_native_paths(input, value, options, &mut resolved.skipped_checks)
             {
+                // A prompt chosen for this run may have made the value a secret.
+                if value.sensitive {
+                    input.redact(&mut error);
+                }
                 errors.push(error);
             }
         }
@@ -270,6 +301,20 @@ pub fn resolve(
             errors.next().expect("non-empty error list"),
             errors,
         ))
+    }
+}
+/// Reword a failure that was built before a prompt chosen for this run made
+/// its input sensitive, to what a sensitive declaration would have reported.
+fn redact(input: &InputSchema, error: &mut CliError, options: &ResolveOptions) {
+    input.redact(error);
+    if let Some(family) = &input.env_indexed {
+        let count_var = input.env_name(&family.count, options.env_prefix.as_deref());
+        if let Some(raw) = options.env.get(&count_var) {
+            error.message = error.message.replace(
+                &format!("count '{raw}' from env {count_var}"),
+                &format!("count '[redacted]' from env {count_var}"),
+            );
+        }
     }
 }
 fn record(
@@ -388,17 +433,28 @@ fn resolve_input(
         ));
     }
     if selected.is_none() {
-        for env in &input.env_vars {
-            if let Some(value) = options.env.get(env) {
+        let prefix = options.env_prefix.as_deref();
+        let skip_empty = input.env_empty.is_some();
+        for env in input.env_names(prefix) {
+            if let Some(value) = options
+                .env
+                .get(&env)
+                .filter(|value| !(skip_empty && value.is_empty()))
+            {
                 selected = Some((
                     SelectedValue::Json(coerce(input, json!(value), &input.env_split, Stage::Env)?),
                     Provenance {
-                        env_var: Some(env.clone()),
+                        env_var: Some(env),
                         ..Provenance::at(Stage::Env)
                     },
                 ));
                 break;
             }
+        }
+        if selected.is_none()
+            && let Some(family) = &input.env_indexed
+        {
+            selected = indexed_env(input, family, options)?;
         }
     }
     if selected.is_none()
@@ -430,9 +486,11 @@ fn resolve_input(
             Kind::Boolean => prompt.kind == PromptKind::Confirm,
             Kind::Array => prompt.kind == PromptKind::Multiselect,
             Kind::Custom => true,
-            Kind::Enum | Kind::String | Kind::Path => {
-                matches!(prompt.kind, PromptKind::Input | PromptKind::Select)
-            }
+            Kind::Enum => matches!(prompt.kind, PromptKind::Input | PromptKind::Select),
+            Kind::String | Kind::Path => matches!(
+                prompt.kind,
+                PromptKind::Input | PromptKind::Select | PromptKind::Password
+            ),
             _ => prompt.kind == PromptKind::Input,
         };
         if !compatible {
@@ -449,23 +507,17 @@ fn resolve_input(
                 .map(|v| crate::prompt::Choice::new(v.as_str(), v))
                 .collect();
         }
-        prompt.validate_definition()?;
-        let answer = loop {
-            let raw = match engine.prompt(&prompt) {
-                Ok(value) => value,
-                Err(error)
-                    if error.name == crate::error::ErrorKind::Validation
-                        && engine.retry(&error) =>
-                {
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            match prompt.normalize_answer(raw) {
-                Ok(value) => break value,
-                Err(error) if engine.retry(&error) => continue,
-                Err(_) => break None,
+        // An unanswered or rejected prompt falls through to the default. A
+        // password has no default worth guessing, so it ends the run instead.
+        let password = prompt.kind == PromptKind::Password;
+        let prepare = |answer| prepare_answer(input, &prompt, answer);
+        let answer = match crate::prompt::present_with(engine.as_ref(), &prompt, prepare)? {
+            crate::prompt::Asked::Value(value) => Some(value),
+            crate::prompt::Asked::Unanswered if password => {
+                return Err(crate::prompt::cancelled());
             }
+            crate::prompt::Asked::Invalid if password => return Err(crate::prompt::invalid()),
+            _ => None,
         };
         if let Some(value) = answer {
             selected = Some((
@@ -499,7 +551,8 @@ fn resolve_input(
                 "REQUIRED_ARG"
             },
             format!("Required {} is missing", input.display_name()),
-        ));
+        )
+        .suggest(required_hint(input, options.env_prefix.as_deref())));
     } else {
         return Ok(None);
     };
@@ -507,6 +560,261 @@ fn resolve_input(
         validate(&native).map_err(|e| input.failure(&e.code, &e.message, false))?;
     }
     Ok(Some((native, source)))
+}
+/// Read a prompt answer for an input.
+///
+/// A person types text, but a scripted or custom engine may answer in the
+/// input's own shape, and a collection's text splits like its env value.
+fn prepare_answer(input: &InputSchema, prompt: &Prompt, answer: Value) -> Prepared {
+    match &answer {
+        // The decoder reads a native answer. A validator only reads text.
+        other
+            if prompt.kind == PromptKind::Input
+                && !other.is_string()
+                && !prompt.has_validator() =>
+        {
+            // An enum's decoder reads text only.
+            if prompt.offers(&answer) && input.kind != crate::schema::Kind::Enum {
+                Prepared::Value(answer)
+            } else {
+                Prepared::Retry(prompt.off_list())
+            }
+        }
+        Value::String(text)
+            if prompt.kind == PromptKind::Multiselect
+                && input.collection()
+                && !text.trim().is_empty() =>
+        {
+            match input.env_split.values(text) {
+                Ok(parts) => prompt.prepare(Value::Array(
+                    parts
+                        .into_iter()
+                        .map(|part| match part {
+                            Value::String(part) => Value::String(part.trim().to_owned()),
+                            other => other,
+                        })
+                        .collect(),
+                )),
+                // Text that does not split is the decoder's error to word.
+                Err(_) => Prepared::Value(answer),
+            }
+        }
+        _ => prompt.prepare(answer),
+    }
+}
+/// Name the sources a missing required input could have come from.
+///
+/// Only the first of several environment variables is named.
+fn required_hint(input: &InputSchema, prefix: Option<&str>) -> String {
+    let name = input.display_name();
+    let flag = input.surface == Surface::Flag;
+    let mut sources = vec![];
+    if input.accepts_argv() {
+        sources.push(match (flag, input.kind) {
+            (true, Kind::Boolean | Kind::Count) => format!("Provide {name}"),
+            // A separate word after an optional-value flag is a positional.
+            (true, _) if input.value_arity == ValueArity::Optional => {
+                format!("Provide {name}=<value>")
+            }
+            (true, _) => format!("Provide {name} <value>"),
+            (false, _) if input.variadic => format!("Provide at least one value for {name}"),
+            (false, _) => format!("Provide a value for {name}"),
+        });
+    }
+    if let Some(stdin) = input.stdin {
+        let dash = if flag {
+            format!("pass {name} -")
+        } else {
+            "pass '-'".to_owned()
+        };
+        sources.push(match (stdin.argv, stdin.when) {
+            (false, _) => "pipe a value to stdin".to_owned(),
+            (true, StdinWhen::Dash) => format!("{dash} to read stdin"),
+            (true, StdinWhen::Missing) => "pipe a value to stdin".to_owned(),
+            (true, StdinWhen::DashOrMissing) => format!("pipe a value to stdin or {dash}"),
+        });
+    }
+    if let Some(env) = input.env_names(prefix).into_iter().next() {
+        sources.push(format!("set {env}"));
+    } else if let Some(family) = &input.env_indexed {
+        let count = input.env_name(&family.count, prefix);
+        sources.push(format!("set {count} and its entries"));
+    }
+    if let Some(path) = &input.config_path {
+        sources.push(format!("add {path} to config"));
+    }
+    let mut text = match sources.as_slice() {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first, second] => format!("{first} or {second}"),
+        [rest @ .., last] => format!("{}, or {last}", rest.join(", ")),
+    };
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    text
+}
+/// Read an indexed environment family that claimed the input.
+///
+/// An unset count supplies nothing. Once the count is set, a malformed count
+/// or a missing member is an error, never a fall-through to a later source.
+fn indexed_env(
+    input: &InputSchema,
+    family: &crate::schema::IndexedEnv,
+    options: &ResolveOptions,
+) -> Result<Option<(SelectedValue, Provenance)>> {
+    let prefix = options.env_prefix.as_deref();
+    let count_var = input.env_name(&family.count, prefix);
+    let Some(raw) = options
+        .env
+        .get(&count_var)
+        .filter(|raw| !(input.env_empty.is_some() && raw.is_empty()))
+    else {
+        return Ok(None);
+    };
+    let label = match input.surface {
+        Surface::Flag => format!("flag --{}", input.name),
+        Surface::Arg => format!("argument <{}>", input.name),
+    };
+    let shown = if input.sensitive { "[redacted]" } else { raw };
+    let canonical = raw == "0"
+        || (raw.bytes().all(|b| b.is_ascii_digit()) && !raw.starts_with('0') && !raw.is_empty());
+    if !canonical {
+        return Err(CliError::validation(
+            "TYPE_MISMATCH",
+            format!("Invalid indexed env count '{shown}' from env {count_var} for {label}"),
+        )
+        .suggest(format!(
+            "Set {count_var} to a non-negative integer without a sign or leading zeros"
+        )));
+    }
+    let limit = crate::schema::MAX_INDEXED_ENV_COUNT;
+    let count = raw.parse::<usize>().ok().filter(|count| *count <= limit);
+    let Some(count) = count else {
+        return Err(CliError::validation(
+            "CONSTRAINT_VIOLATED",
+            format!(
+                "Indexed env count '{shown}' from env {count_var} for {label} exceeds the limit of {limit}"
+            ),
+        )
+        .suggest(format!("Set {count_var} to at most {limit}")));
+    };
+    let mut entries = vec![];
+    let mut env_vars = vec![];
+    for index in 0..count {
+        let mut record = serde_json::Map::new();
+        let mut single = None;
+        for ((field, _), logical) in family.members().zip(family.member_names(index)) {
+            let name = input.env_name(&logical, prefix);
+            let Some(value) = options.env.get(&name) else {
+                let noun = if count == 1 { "entry" } else { "entries" };
+                return Err(CliError::validation(
+                    "CONSTRAINT_VIOLATED",
+                    format!(
+                        "Env {count_var} declares {count} {noun} for {label}, but {name} is not set"
+                    ),
+                )
+                .suggest(format!("Set {name}, or set {count_var} to {index}")));
+            };
+            match field {
+                Some(field) => {
+                    record.insert(field.to_owned(), json!(value));
+                }
+                None => single = Some(json!(value)),
+            }
+            env_vars.push(name);
+        }
+        entries.push(single.unwrap_or(Value::Object(record)));
+    }
+    let value = if input.collection() {
+        project(
+            input,
+            &entries
+                .into_iter()
+                .map(|entry| decode_element(input, entry, Stage::Env).map(Occurrence::Value))
+                .collect::<Result<Vec<_>>>()?,
+            Stage::Env,
+        )?
+    } else {
+        input.decode_scalar(Value::Array(entries), Stage::Env)?
+    };
+    Ok(Some((
+        SelectedValue::Json(value),
+        Provenance {
+            via: Some("indexed".into()),
+            count: Some(count_var),
+            env_vars: Some(env_vars),
+            ..Provenance::at(Stage::Env)
+        },
+    )))
+}
+/// Copy the environment variables a command's inputs read into `env`.
+///
+/// Variables already present are kept, so injected values win over the
+/// process environment.
+pub fn collect_env(
+    schema: &CommandSchema,
+    prefix: Option<&str>,
+    read: impl Fn(&str) -> Option<String>,
+    env: &mut BTreeMap<String, String>,
+) {
+    let fetch = |name: String, env: &mut BTreeMap<String, String>| {
+        if !env.contains_key(&name)
+            && let Some(value) = read(&name)
+        {
+            env.insert(name, value);
+        }
+    };
+    for input in schema.flags.iter().chain(&schema.args) {
+        for name in input.env_names(prefix) {
+            fetch(name, env);
+        }
+        let Some(family) = &input.env_indexed else {
+            continue;
+        };
+        let count_var = input.env_name(&family.count, prefix);
+        fetch(count_var.clone(), env);
+        let count = env
+            .get(&count_var)
+            .and_then(|raw| raw.parse::<usize>().ok())
+            .filter(|count| *count <= crate::schema::MAX_INDEXED_ENV_COUNT)
+            .unwrap_or(0);
+        for index in 0..count {
+            for logical in family.member_names(index) {
+                fetch(input.env_name(&logical, prefix), env);
+            }
+        }
+    }
+}
+/// Check a command's constraints against the inputs that were supplied.
+///
+/// Defaults do not count, and a boolean flag counts only when it is `true`.
+pub fn check_constraints(schema: &CommandSchema, resolved: &Resolved) -> Result<()> {
+    let supplied = |target: &crate::schema::InputRef| {
+        let (sources, values) = match target.surface {
+            Surface::Flag => (&resolved.sources.flags, &resolved.flags),
+            Surface::Arg => (&resolved.sources.args, &resolved.args),
+        };
+        if !was_explicit(sources.get(&target.name)) {
+            return false;
+        }
+        let boolean = schema.flags.iter().chain(&schema.args).any(|input| {
+            input.name == target.name
+                && input.surface == target.surface
+                && input.kind == Kind::Boolean
+                && input.surface == Surface::Flag
+        });
+        !boolean
+            || values
+                .get(&target.name)
+                .and_then(|value| value.downcast_ref::<bool>().ok())
+                .copied()
+                == Some(true)
+    };
+    schema
+        .constraints
+        .iter()
+        .try_for_each(|constraint| constraint.check(supplied))
 }
 pub(crate) fn validate_default(input: &InputSchema, value: &Value) -> Result<()> {
     if input.kind == Kind::Array {

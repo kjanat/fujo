@@ -16,9 +16,6 @@ impl TerminalPrompter {
         Self { output }
     }
 }
-fn cancelled() -> CliError {
-    CliError::new("PROMPT_CANCELLED", "Prompt cancelled").exit_code(130)
-}
 fn secret_answer(read: io::Result<String>) -> Result<String> {
     match read {
         Ok(answer) => Ok(answer),
@@ -57,7 +54,7 @@ fn render(prompt: &Prompt) -> String {
 impl PromptEngine for TerminalPrompter {
     fn prompt(&self, prompt: &Prompt) -> Result<Option<Value>> {
         self.output.try_raw_stderr(&render(prompt))?;
-        let answer = if prompt.secret {
+        let answer = if prompt.secret || prompt.kind == PromptKind::Password {
             secret_answer(rpassword::read_password())?
         } else {
             let mut answer = String::new();
@@ -84,7 +81,7 @@ impl PromptEngine for TerminalPrompter {
                 })
         };
         match prompt.kind {
-            PromptKind::Input => Ok(Some(json!(answer))),
+            PromptKind::Input | PromptKind::Password => Ok(Some(json!(answer))),
             PromptKind::Confirm => match answer.to_lowercase().as_str() {
                 "y" | "yes" | "true" | "1" => Ok(Some(json!(true))),
                 "n" | "no" | "false" | "0" => Ok(Some(json!(false))),
@@ -107,6 +104,10 @@ impl PromptEngine for TerminalPrompter {
         self.output
             .try_raw_stderr(&format!("{}\n", error.message))
             .is_ok()
+    }
+    /// Secret answers are read without echo.
+    fn supports_hidden(&self) -> bool {
+        true
     }
 }
 
@@ -180,5 +181,10 @@ mod tests {
         let prompter = TerminalPrompter::new(output.clone());
         assert!(prompter.retry(&CliError::validation("BAD", "Answer yes or no")));
         assert_eq!(output.captured().stderr, "Answer yes or no\n");
+    }
+
+    #[test]
+    fn the_terminal_declares_hidden_input() {
+        assert!(TerminalPrompter::new(Output::capture(Default::default())).supports_hidden());
     }
 }

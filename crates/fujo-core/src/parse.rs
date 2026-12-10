@@ -48,11 +48,14 @@ enum Token {
     Positional(OsString),
     Separator,
 }
-fn tokenize(argv: &[OsString]) -> Result<Vec<Token>> {
+/// `owned` marks the flag-shaped words that a hyphen-value flag takes as its
+/// value. They are never read as flags, so they need not spell one.
+fn tokenize(argv: &[OsString], owned: &[bool]) -> Result<Vec<Token>> {
     let mut past = false;
     argv.iter()
-        .map(|raw| {
-            Ok(if past {
+        .enumerate()
+        .map(|(index, raw)| {
+            Ok(if past || owned.get(index) == Some(&true) {
                 Token::Positional(raw.clone())
             } else if raw == "--" {
                 past = true;
@@ -124,10 +127,77 @@ pub enum Occurrence {
     MissingValue,
     Path(std::path::PathBuf),
 }
+/// One spelling of a flag as it was typed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FlagUse {
+    /// The spelling with its dashes, such as `--dry-run` or `-n`.
+    pub spelling: String,
+    /// Zero-based index in the matched command's arguments. Grouped short
+    /// flags share an index.
+    pub index: usize,
+    /// Whether the spelling was the flag's negation.
+    pub negated: bool,
+}
+/// How a flag appeared on the command line.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct FlagHistory {
+    pub present: bool,
+    pub count: usize,
+    pub occurrences: Vec<FlagUse>,
+}
+/// What parsing recorded beside the values: flag spellings and plugin metadata.
+///
+/// Every occurrence is kept, including repeats a `First` duplicate policy
+/// ignores. Values from the environment, config, or defaults leave no history.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ParseContext {
+    pub flags: BTreeMap<String, Vec<FlagUse>>,
+    /// Entries returned by `Plugin::transform_argv`, keyed by plugin.
+    pub metadata: serde_json::Map<String, Value>,
+}
+impl ParseContext {
+    pub fn flag(&self, name: &str) -> FlagHistory {
+        let occurrences = self.flags.get(name).cloned().unwrap_or_default();
+        FlagHistory {
+            present: !occurrences.is_empty(),
+            count: occurrences.len(),
+            occurrences,
+        }
+    }
+}
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Parsed {
     pub flag_occurrences: BTreeMap<String, Vec<Occurrence>>,
     pub arg_occurrences: BTreeMap<String, Vec<Occurrence>>,
+    /// The spellings each flag was typed with, in order.
+    pub flag_uses: BTreeMap<String, Vec<FlagUse>>,
+}
+impl Parsed {
+    /// How the named flag appeared on the command line.
+    ///
+    /// ```
+    /// use fujo_core::{command::CommandSchema, flag, parse};
+    /// let command = CommandSchema::new("run")
+    ///     .flag(flag::boolean("dryRun").alias("n").negatable().into_schema());
+    /// let argv = ["-n", "--no-dry-run"].map(String::from);
+    /// let history = parse::parse(&command, &argv, Default::default()).unwrap().flag("dryRun");
+    /// assert_eq!(history.count, 2);
+    /// assert_eq!(history.occurrences[1].spelling, "--no-dry-run");
+    /// assert!(history.occurrences[1].negated);
+    /// ```
+    pub fn flag(&self, name: &str) -> FlagHistory {
+        self.context().flag(name)
+    }
+    pub fn context(&self) -> ParseContext {
+        ParseContext {
+            flags: self.flag_uses.clone(),
+            metadata: serde_json::Map::new(),
+        }
+    }
+}
+/// The kebab-case form of a camelCase name: `dryRun` becomes `dry-run`.
+pub fn kebab_case(name: &str) -> String {
+    kebab(name)
 }
 pub(crate) fn kebab(name: &str) -> String {
     let mut output = String::new();
@@ -173,7 +243,7 @@ pub fn flag_lookup(
     options: ParseOptions,
 ) -> BTreeMap<String, (&InputSchema, bool)> {
     let mut lookup = BTreeMap::new();
-    for flag in flags {
+    for flag in flags.iter().filter(|flag| flag.accepts_argv()) {
         lookup.insert(flag.name.clone(), (flag, false));
         for alias in &flag.aliases {
             lookup.insert(alias.name.clone(), (flag, false));
@@ -191,10 +261,190 @@ pub fn flag_lookup(
                 lookup.entry(other).or_insert(*entry);
             }
         }
+        // A synthesized negation also accepts `no-` plus either spelling of the
+        // flag name. These come last so they never take a declared spelling or
+        // another flag's ordinary counterpart.
+        for flag in flags.iter().filter(|flag| flag.accepts_argv()) {
+            if flag.negated_name.is_none() || flag.negation_explicit {
+                continue;
+            }
+            for name in std::iter::once(flag.name.clone()).chain(counterpart(&flag.name)) {
+                lookup.entry(format!("no-{name}")).or_insert((flag, true));
+            }
+        }
     }
     lookup
 }
 
+fn flag_shaped(token: &OsStr) -> bool {
+    token.as_encoded_bytes().starts_with(b"-") && token != "-"
+}
+/// Whether a flag-shaped token spells a flag of this command or the help flag.
+fn known_spelling(token: &OsStr, lookup: &BTreeMap<String, (&InputSchema, bool)>) -> bool {
+    let Some(token) = token.to_str() else {
+        return false;
+    };
+    if let Some(long) = token.strip_prefix("--") {
+        let name = long.split_once('=').map_or(long, |(name, _)| name);
+        name == "help" || lookup.contains_key(name)
+    } else {
+        token[1..]
+            .chars()
+            .next()
+            .is_some_and(|c| c == 'h' || lookup.contains_key(&c.to_string()))
+    }
+}
+/// How many tokens after `argv[index]` the flag written there takes as its
+/// values. Routing uses this to tell a flag's value from a command name.
+///
+/// ```
+/// use fujo_core::schema::value;
+/// use fujo_core::{flag, parse};
+/// use std::ffi::OsString;
+/// let flags = [
+///     flag::array("include", value::string()).variadic().into_schema(),
+///     flag::boolean("enabled").separate_value().into_schema(),
+/// ];
+/// let lookup = parse::flag_lookup(&flags, Default::default());
+/// let argv: Vec<OsString> = ["--include", "src", "tests", "--enabled", "false", "run"]
+///     .map(Into::into)
+///     .into();
+/// assert_eq!(parse::following_values(&argv, 0, &lookup), 2);
+/// assert_eq!(parse::following_values(&argv, 3, &lookup), 1);
+/// ```
+pub fn following_values(
+    argv: &[OsString],
+    index: usize,
+    lookup: &BTreeMap<String, (&InputSchema, bool)>,
+) -> usize {
+    let Some(raw) = argv.get(index) else {
+        return 0;
+    };
+    let next = argv.get(index + 1);
+    if let Some(long) = os_strip_prefix(raw, "--") {
+        let long = long.to_str().unwrap_or("");
+        let (name, inline) = long
+            .split_once('=')
+            .map_or((long, false), |(name, _)| (name, true));
+        let Some((flag, false)) = lookup.get(name).copied() else {
+            return 0;
+        };
+        if flag.variadic && flag.value_arity == ValueArity::Required {
+            let mut taken = 0;
+            while let Some(next) = argv.get(index + 1 + taken) {
+                let first = !inline && taken == 0;
+                let accepted = next != "--"
+                    && (!flag_shaped(next)
+                        || (first && (flag.allow_hyphen_values || !known_spelling(next, lookup))));
+                if !accepted {
+                    break;
+                }
+                taken += 1;
+            }
+            taken
+        } else if inline {
+            0
+        } else if flag.value_arity == ValueArity::Required {
+            1
+        } else {
+            usize::from(
+                !flag.expects_value()
+                    && flag.separate_value
+                    && next.is_some_and(|next| {
+                        ["true", "false", "1", "0"]
+                            .iter()
+                            .any(|literal| next == literal)
+                    }),
+            )
+        }
+    } else if flag_shaped(raw) {
+        let chars = raw.to_str().unwrap_or("-");
+        for (offset, c) in chars[1..].char_indices() {
+            // A negated spelling sets `false` and takes nothing.
+            if let Some((flag, false)) = lookup.get(&c.to_string()).copied()
+                && flag.expects_value()
+            {
+                return usize::from(
+                    offset + c.len_utf8() == chars.len() - 1
+                        && flag.value_arity == ValueArity::Required,
+                );
+            }
+        }
+        0
+    } else {
+        0
+    }
+}
+/// Mark the dash-prefixed tokens that a preceding hyphen-value flag owns.
+///
+/// An owned token is a value, so it is never read as a built-in flag such as
+/// `--help` or `--json`.
+///
+/// ```
+/// use fujo_core::{flag, parse};
+/// use std::ffi::OsString;
+/// let flags = [flag::string("token").allow_hyphen_values().into_schema()];
+/// let argv: Vec<OsString> = ["--token", "--help", "--help"].map(Into::into).into();
+/// assert_eq!(parse::hyphen_operands(&argv, &flags, Default::default()), [false, true, false]);
+/// ```
+pub fn hyphen_operands(
+    argv: &[OsString],
+    flags: &[InputSchema],
+    options: ParseOptions,
+) -> Vec<bool> {
+    let mut owned = vec![false; argv.len()];
+    if !flags.iter().any(|flag| flag.allow_hyphen_values) {
+        return owned;
+    }
+    let lookup = flag_lookup(flags, options);
+    // The parser takes the next token for these flags only.
+    let hyphen_value =
+        |flag: &InputSchema| flag.allow_hyphen_values && flag.value_arity == ValueArity::Required;
+    let mut index = 0;
+    while let Some(raw) = argv.get(index) {
+        if raw == "--" {
+            break;
+        }
+        // The first value of a variadic flag may be shaped like a flag. It is
+        // a value, so it takes nothing itself.
+        let mut value_follows = false;
+        let takes_next = if let Some(long) = os_strip_prefix(raw, "--") {
+            let flag = long
+                .to_str()
+                .filter(|long| !long.contains('='))
+                .and_then(|name| lookup.get(name))
+                .and_then(|(flag, negated)| (!negated).then_some(*flag));
+            value_follows = flag.is_some_and(|flag| flag.variadic)
+                && following_values(argv, index, &lookup) > 0;
+            flag.is_some_and(hyphen_value)
+        } else if flag_shaped(raw) {
+            let chars = raw.to_str().unwrap_or("-");
+            let mut takes = false;
+            for (offset, c) in chars[1..].char_indices() {
+                if let Some((flag, false)) = lookup.get(&c.to_string()).copied()
+                    && flag.expects_value()
+                {
+                    takes = hyphen_value(flag) && offset + c.len_utf8() == chars.len() - 1;
+                    break;
+                }
+            }
+            takes
+        } else {
+            false
+        };
+        if takes_next
+            && let Some(next) = argv.get(index + 1)
+            && next != "--"
+        {
+            owned[index + 1] = flag_shaped(next);
+            index += 1;
+        } else if value_follows {
+            index += 1;
+        }
+        index += 1;
+    }
+    owned
+}
 pub fn canonical_flag_name(
     input: &InputSchema,
     flags: &[InputSchema],
@@ -230,11 +480,21 @@ pub fn parse_os(
     argv: &[OsString],
     options: ParseOptions,
 ) -> Result<Parsed> {
-    let tokens = tokenize(argv)?;
+    let tokens = tokenize(argv, &hyphen_operands(argv, &schema.flags, options))?;
     let lookup = flag_lookup(&schema.flags, options);
     let mut parsed = Parsed::default();
     let mut positionals = vec![];
     let mut i = 0;
+    // The value a flag takes from the following token, if that token may be one.
+    let separate = |index: usize, flag: &InputSchema| -> Option<&OsString> {
+        match tokens.get(index)? {
+            Token::Positional(value) => Some(value),
+            Token::Separator => None,
+            Token::LongFlag { .. } | Token::ShortFlags(_) => {
+                flag.allow_hyphen_values.then(|| &argv[index])
+            }
+        }
+    };
     while let Some(token) = tokens.get(i) {
         match token {
             Token::Positional(s) => {
@@ -249,6 +509,7 @@ pub fn parse_os(
                     .get(name)
                     .copied()
                     .ok_or_else(|| unknown_flag(name, &schema.flags, true))?;
+                note(&mut parsed, flag, format!("--{name}"), i, negated);
                 let occurrences = if negated {
                     if value.is_some() {
                         return Err(CliError::parse(
@@ -260,22 +521,64 @@ pub fn parse_os(
                 } else if flag.value_arity == ValueArity::Optional && value.is_none() {
                     vec![Occurrence::MissingValue]
                 } else if !flag.expects_value() {
-                    if let Some(value) = value {
+                    let following = match tokens.get(i + 1) {
+                        Some(Token::Positional(next))
+                            if value.is_none()
+                                && flag.separate_value
+                                && ["true", "false", "1", "0"]
+                                    .iter()
+                                    .any(|literal| next == literal) =>
+                        {
+                            i += 1;
+                            Some(next)
+                        }
+                        _ => None,
+                    };
+                    if let Some(value) = value.as_ref().or(following) {
                         decode_os_token(flag, value)?
                     } else if flag.kind == Kind::Count {
                         vec![Occurrence::Increment]
                     } else {
                         vec![Occurrence::Value(json!(true))]
                     }
+                } else if flag.variadic {
+                    let mut occurrences = vec![];
+                    if let Some(value) = value {
+                        occurrences.extend(decode_os_token(flag, value)?);
+                    }
+                    let mut taken = 0;
+                    while let Some(next) = tokens.get(i + 1) {
+                        let first = value.is_none() && taken == 0;
+                        let accepted = match next {
+                            Token::Separator => false,
+                            Token::Positional(_) => true,
+                            _ if !first => false,
+                            _ if flag.allow_hyphen_values => true,
+                            Token::LongFlag { name, .. } => {
+                                name != "help" && !lookup.contains_key(name)
+                            }
+                            Token::ShortFlags(chars) => chars
+                                .to_str()
+                                .and_then(|chars| chars.chars().next())
+                                .is_none_or(|c| c != 'h' && !lookup.contains_key(&c.to_string())),
+                        };
+                        if !accepted {
+                            break;
+                        }
+                        i += 1;
+                        taken += 1;
+                        occurrences.extend(decode_os_token(flag, &argv[i])?);
+                    }
+                    if value.is_none() && taken == 0 {
+                        return Err(missing(name));
+                    }
+                    occurrences
                 } else {
                     let value = if let Some(value) = value {
                         value
                     } else {
                         i += 1;
-                        match tokens.get(i) {
-                            Some(Token::Positional(s)) => s,
-                            _ => return Err(missing(flag)),
-                        }
+                        separate(i, flag).ok_or_else(|| missing(name))?
                     };
                     decode_os_token(flag, value)?
                 };
@@ -292,11 +595,13 @@ pub fn parse_os(
                 if valid.is_empty() {
                     text(chars)?;
                 }
+                let index = i;
                 for (offset, c) in valid.char_indices() {
                     let (flag, negated) = lookup
                         .get(&c.to_string())
                         .copied()
                         .ok_or_else(|| unknown_flag(&c.to_string(), &schema.flags, false))?;
+                    note(&mut parsed, flag, format!("-{c}"), index, negated);
                     let occurrences = if negated {
                         vec![Occurrence::Value(json!(false))]
                     } else if !flag.expects_value() {
@@ -319,10 +624,12 @@ pub fn parse_os(
                             break;
                         } else {
                             i += 1;
-                            match tokens.get(i) {
-                                Some(Token::Positional(s)) => s,
-                                _ => return Err(missing(flag)),
-                            }
+                            separate(i, flag).ok_or_else(|| {
+                                CliError::parse(
+                                    "MISSING_VALUE",
+                                    format!("Flag -{c} requires a value"),
+                                )
+                            })?
                         };
                         let values = decode_os_token(flag, value)?;
                         record(&mut parsed.flag_occurrences, flag, values)?;
@@ -338,7 +645,7 @@ pub fn parse_os(
         }
     }
     let mut cursor = 0;
-    for arg in &schema.args {
+    for arg in schema.args.iter().filter(|arg| arg.accepts_argv()) {
         let mut occurrences = vec![];
         if arg.variadic {
             for raw in &positionals[cursor..] {
@@ -361,10 +668,21 @@ pub fn parse_os(
     }
     Ok(parsed)
 }
-fn missing(flag: &InputSchema) -> CliError {
+fn note(parsed: &mut Parsed, flag: &InputSchema, spelling: String, index: usize, negated: bool) {
+    parsed
+        .flag_uses
+        .entry(flag.name.clone())
+        .or_default()
+        .push(FlagUse {
+            spelling,
+            index,
+            negated,
+        });
+}
+fn missing(spelling: &str) -> CliError {
     CliError::parse(
         "MISSING_VALUE",
-        format!("Flag {} requires a value", flag.display_name()),
+        format!("Flag --{spelling} requires a value"),
     )
 }
 fn record(
@@ -543,7 +861,7 @@ fn unknown_flag(name: &str, flags: &[InputSchema], long: bool) -> CliError {
     if long {
         let candidates: Vec<_> = flags
             .iter()
-            .filter(|f| !f.hidden)
+            .filter(|f| !f.hidden && f.accepts_argv())
             .flat_map(|f| {
                 std::iter::once(f.name.as_str())
                     .chain(

@@ -43,6 +43,11 @@ Inputs can read CLI arguments, stdin, environment variables, configuration,
 prompts, and defaults, in that order. Enable sources on each input declaration.
 `ctx.sources()` records where each value came from.
 
+Commands declare constraints between inputs, grouped help with topics, and
+prompts that handlers ask with `ctx.ask()`. Shell completions can call the
+program for dynamic candidates. `Cli::inspect()` resolves an invocation without
+running it.
+
 Use `.derive()` to pass typed state between stages and `.middleware()` to wrap
 later stages. Async handlers use `.action_async()` and the application's executor.
 For tests, `Cli::execute()` accepts arguments and returns captured output and

@@ -337,3 +337,27 @@ mod completion {
         assert!(!zsh.contains("COMP_WORDBREAKS"));
     }
 }
+
+#[test]
+fn a_json_table_stays_one_compact_line_on_a_terminal() {
+    use fujo::output::Column;
+    use fujo::output::TableFormat;
+    let app = cli("demo").default(command("run").action(|ctx| {
+        let rows = [fujo::json!({"name": "a"})];
+        ctx.out
+            .table(&rows, &[Column::new("name", "Name")], TableFormat::Json)?;
+        ctx.out.json(&fujo::json!({"name": "a"}))
+    }));
+    let options = RunOptions {
+        color: Some(false),
+        ..Default::default()
+    };
+    let result = app.run_with(Vec::<String>::new(), options, &Host { stdout_tty: true });
+    // Only `Output::json` indents for a terminal. The table format writes
+    // its rows as one line for tools to read.
+    assert_eq!(
+        result.stdout, "[{\"name\":\"a\"}]\n{\n  \"name\": \"a\"\n}\n",
+        "{:?}",
+        result.error
+    );
+}

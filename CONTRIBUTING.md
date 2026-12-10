@@ -15,8 +15,10 @@ cargo doc --workspace --all-features --no-deps
 
 The `shell-tests` feature requires Bash, Zsh, Fish, PowerShell, and Python 3 on
 PATH as `bash`, `zsh`, `fish`, `pwsh`, and `python3`. Zsh line-editor tests use
-Unix PTYs. Tests without `shell-tests` need no external shells. `--all-targets`
-includes examples but excludes doctests, so also run ordinary `cargo test`.
+Unix PTYs. Tests without `shell-tests` need no external shells. `mise.toml` pins
+PowerShell, so `mise exec -- cargo test --workspace --all-features` installs it
+on first use and puts `pwsh` on PATH for the run. `--all-targets` includes
+examples but excludes doctests, so also run ordinary `cargo test`.
 
 CI runs core checks on Linux, macOS, and Windows. Separate Linux jobs test shell
 completions and terminal frame timing, feature combinations, reference behavior,
@@ -52,13 +54,13 @@ build binary and enables its checks. Pass explicit paths with a custom
 
 ## Reference fixtures
 
-`reference.json` contains 94 parsing and resolution cases from the recorded
+`reference.json` contains 139 parsing and resolution cases from the recorded
 DreamCLI revision. Tests compare values, sources, error codes, and exit codes.
 They normalize date formatting and JSON number representations.
 
-`lifecycle.json` contains 11 cases for middleware order, early returns,
+`lifecycle.json` contains 26 cases for middleware order, early returns,
 derive and action failures, error replacement, exit codes, activity cleanup,
-JSON output, and unanswered prompts. Both generators require the same reference
+JSON output, unanswered prompts, and input constraints. Both generators require the same reference
 commit. The tests account for Rust's activity-finish event on drop. Separate
 Rust tests cover cancellation, dropped futures, plugin hooks, writer failures,
 and state ownership.

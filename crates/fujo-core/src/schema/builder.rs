@@ -161,6 +161,63 @@ impl<T, P, S> Input<T, P, S> {
         self.schema_mut().declaration.env_vars.push(name.into());
         self
     }
+    /// Read the variable derived from the input's own name: `api-token` and
+    /// `apiToken` both read `API_TOKEN`. A CLI env prefix still applies.
+    ///
+    /// ```
+    /// use fujo_core::flag;
+    /// let token = flag::string("apiToken").env_derived();
+    /// assert_eq!(token.schema().env_names(Some("ACME_")), ["ACME_API_TOKEN"]);
+    /// ```
+    pub fn env_derived(mut self) -> Self {
+        self.schema_mut().declaration.env_from_name = true;
+        self
+    }
+    /// Read this input's variables exactly as written, ignoring the CLI env
+    /// prefix. Use it for variables the CLI does not own, such as `HOME` or `CI`.
+    pub fn env_absolute(mut self) -> Self {
+        self.schema_mut().declaration.env_absolute = true;
+        self
+    }
+    /// Treat an empty environment value as unset, so later sources apply.
+    /// For an indexed family this covers the count variable only.
+    pub fn env_empty_as_missing(mut self) -> Self {
+        self.schema_mut().declaration.env_empty = Some(EnvEmpty::Missing);
+        self
+    }
+    /// Read a numbered family of variables as this input's env source.
+    ///
+    /// Lists take a value family. Custom inputs receive the whole list, of
+    /// strings for a value family or of objects for a record family.
+    pub fn env_indexed(mut self, family: IndexedEnv) -> Self {
+        self.schema_mut().declaration.env_indexed = Some(family);
+        self
+    }
+    /// List this input under a named help section.
+    pub fn group(mut self, name: impl Into<String>) -> Self {
+        self.schema_mut().declaration.group = Some(name.into());
+        self
+    }
+    /// Offer fixed completion suggestions. Other values remain accepted.
+    pub fn suggestions(mut self, values: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        self.schema_mut().declaration.suggestions = choice_list(values);
+        self
+    }
+    /// Compute completion candidates when a shell asks for them.
+    ///
+    /// The callback runs through the reserved `__complete` command. No action,
+    /// middleware, prompt, stdin read, or config discovery takes place.
+    /// Scripts offer the input's choices, suggestions, or paths instead when
+    /// the program is missing or does not answer.
+    pub fn complete(
+        mut self,
+        complete: impl Fn(&CompletionRequest<'_>) -> Result<Vec<String>> + Send + Sync + 'static,
+    ) -> Self {
+        let schema = self.schema_mut();
+        schema.completer = Some(Arc::new(complete));
+        schema.declaration.dynamic_completion = true;
+        self
+    }
     pub fn config(mut self, path: impl Into<String>) -> Self {
         self.schema_mut().declaration.config_path = Some(path.into());
         self
@@ -173,7 +230,11 @@ impl<T, P, S> Input<T, P, S> {
         self
     }
     pub fn prompt(mut self, prompt: Prompt) -> Self {
-        self.schema_mut().declaration.prompt = Some(prompt);
+        let schema = self.schema_mut();
+        // A hidden answer must not be echoed back through diagnostics either.
+        schema.declaration.sensitive |=
+            prompt.kind == crate::prompt::PromptKind::Password || prompt.secret;
+        schema.declaration.prompt = Some(prompt);
         self
     }
     pub fn hidden(mut self) -> Self {
@@ -293,6 +354,38 @@ impl<T, P> Input<T, P, FlagMarker> {
         self.schema_mut().declaration.propagate = true;
         self
     }
+    /// Hide the flag from default help. `--help=all` and help topics show it,
+    /// and it is still parsed and completed.
+    pub fn advanced(mut self) -> Self {
+        self.schema_mut().declaration.advanced = true;
+        self
+    }
+    /// Take the next token as the value even when it starts with a dash, so
+    /// `--token -v` and `--token --help` pass their literal text. A standalone
+    /// `--` still ends options; write `--token=--` for that value.
+    pub fn allow_hyphen_values(mut self) -> Self {
+        self.schema_mut().declaration.allow_hyphen_values = true;
+        self
+    }
+}
+impl<T, P> Input<Vec<T>, P, FlagMarker> {
+    /// Let one occurrence take several following values: `--include src tests`.
+    /// Values stop at `--` or the next option.
+    ///
+    /// ```
+    /// use fujo_core::schema::value;
+    /// use fujo_core::{command::CommandSchema, flag, parse, resolve};
+    /// let include = flag::array("include", value::string()).variadic();
+    /// let command = CommandSchema::new("build").flag(include.clone().into_schema());
+    /// let argv = ["--include", "src", "tests"].map(String::from);
+    /// let parsed = parse::parse(&command, &argv, Default::default()).unwrap();
+    /// let inputs = resolve::resolve(&command, &parsed, &Default::default()).unwrap();
+    /// assert_eq!(inputs.get(&include).unwrap(), ["src", "tests"]);
+    /// ```
+    pub fn variadic(mut self) -> Self {
+        self.schema_mut().declaration.variadic = true;
+        self
+    }
 }
 
 impl<T: Send + Sync + 'static, P> Input<T, P, FlagMarker> {
@@ -358,10 +451,19 @@ impl<T, P> Input<T, P, ArgMarker> {
                     .clone(),
             ]
         });
+        let completer = original.completer.clone();
         let mut element = original.clone();
         element.native_default = None;
+        element.completer = None;
         element.declaration.default_description = None;
         element.declaration.required = false;
+        element.declaration.env_from_name = false;
+        element.declaration.env_absolute = false;
+        element.declaration.env_empty = None;
+        element.declaration.env_indexed = None;
+        element.declaration.group = None;
+        element.declaration.suggestions.clear();
+        element.declaration.dynamic_completion = false;
         element.declaration.env_vars.clear();
         element.declaration.config_path = None;
         element.declaration.stdin = None;
@@ -379,6 +481,14 @@ impl<T, P> Input<T, P, ArgMarker> {
         schema.declaration.requires = original.requires;
         schema.declaration.description = original.description;
         schema.declaration.env_vars = original.env_vars;
+        schema.declaration.env_from_name = original.env_from_name;
+        schema.declaration.env_absolute = original.env_absolute;
+        schema.declaration.env_empty = original.env_empty;
+        schema.declaration.env_indexed = original.env_indexed;
+        schema.declaration.group = original.group;
+        schema.declaration.suggestions = original.suggestions;
+        schema.declaration.dynamic_completion = original.dynamic_completion;
+        schema.completer = completer;
         schema.declaration.config_path = original.config_path;
         schema.declaration.stdin = original.stdin;
         schema.declaration.prompt = original.prompt;
@@ -440,10 +550,18 @@ impl<P> Input<bool, P, FlagMarker> {
     pub fn negatable(mut self) -> Self {
         self.schema_mut().declaration.negated_name =
             Some(format!("no-{}", crate::parse::kebab(&self.schema.name)));
+        self.schema.declaration.negation_explicit = false;
         self
     }
     pub fn negated_name(mut self, name: impl Into<String>) -> Self {
         self.schema_mut().declaration.negated_name = Some(name.into());
+        self.schema.declaration.negation_explicit = true;
+        self
+    }
+    /// Also accept a separate boolean value: `--enabled false`, `--enabled 1`.
+    /// The bare flag still means `true`.
+    pub fn separate_value(mut self) -> Self {
+        self.schema_mut().declaration.separate_value = true;
         self
     }
 }

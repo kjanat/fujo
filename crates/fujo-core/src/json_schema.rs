@@ -82,7 +82,20 @@ fn property(input: &InputSchema) -> Value {
     value
 }
 pub fn definition(program: &ProgramSchema) -> Value {
-    json!({"format":"fujo", "version":1,"name":program.name,"description":program.description,"programVersion":program.version,"commands":program.commands.iter().map(command_definition).collect::<Vec<_>>(),"default":program.default.as_ref().map(command_definition),"builtins":program.builtins,"flags":program.flags.iter().map(element_definition).collect::<Vec<_>>()})
+    let mut value = json!({"format":"fujo", "version":1,"name":program.name,"description":program.description,"programVersion":program.version,"commands":program.commands.iter().map(command_definition).collect::<Vec<_>>(),"default":program.default.as_ref().map(command_definition),"builtins":program.builtins,"flags":program.flags.iter().map(element_definition).collect::<Vec<_>>()});
+    if let Some(prefix) = &program.env_prefix {
+        value["envPrefix"] = json!(prefix);
+    }
+    if let Some(alias) = &program.version_alias {
+        value["versionAlias"] = json!(alias.trim_start_matches('-'));
+    }
+    if program.no_config_flag {
+        value["noConfigFlag"] = json!(true);
+    }
+    if !program.group_order.is_empty() {
+        value["groupOrder"] = json!(program.group_order);
+    }
+    value
 }
 
 fn element_definition(input: &InputSchema) -> Value {
@@ -103,5 +116,15 @@ fn element_definition(input: &InputSchema) -> Value {
     value
 }
 pub fn command_definition(command: &CommandSchema) -> Value {
-    json!({"name":command.name,"description":command.description,"aliases":command.aliases,"hidden":command.hidden,"flags":command.flags.iter().map(element_definition).collect::<Vec<_>>(),"args":command.args.iter().map(element_definition).collect::<Vec<_>>(),"commands":command.commands.iter().map(command_definition).collect::<Vec<_>>(),"examples":command.examples})
+    let mut value = json!({"name":command.name,"description":command.description,"aliases":command.aliases,"hidden":command.hidden,"flags":command.flags.iter().map(element_definition).collect::<Vec<_>>(),"args":command.args.iter().map(element_definition).collect::<Vec<_>>(),"commands":command.commands.iter().map(command_definition).collect::<Vec<_>>(),"examples":command.examples});
+    if let Some(details) = &command.details {
+        value["details"] = json!(details);
+    }
+    if !command.constraints.is_empty() {
+        value["constraints"] = json!(command.constraints);
+    }
+    if !command.help_topics.is_empty() {
+        value["helpTopics"] = json!(command.help_topics);
+    }
+    value
 }

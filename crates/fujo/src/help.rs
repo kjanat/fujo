@@ -6,6 +6,7 @@ use crate::typed::ActionInfo;
 use crate::typed::StageInfo;
 use fujo_core::command::ProgramSchema;
 use fujo_output::visible_width;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -17,12 +18,45 @@ pub enum FlagOrder {
 }
 type FlagComparator = Arc<dyn Fn(&str, &str) -> std::cmp::Ordering + Send + Sync>;
 
+/// How help spells camelCase flag names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlagSpelling {
+    /// Names, long aliases, and negations exactly as declared.
+    Declared,
+    /// Names, long aliases, and negations in kebab-case wherever the parser
+    /// reads that spelling for the same flag.
+    Kebab,
+}
+
 #[derive(Clone)]
 pub struct HelpOptions {
     pub width: usize,
     pub case_parity: bool,
     pub flag_order: FlagOrder,
     pub sort_flags: Option<FlagComparator>,
+    /// Help groups listed first, in this order. Other groups follow in
+    /// declaration order, and ungrouped inputs come last.
+    pub group_order: Vec<String>,
+    /// List advanced flags, as `--help=all` does.
+    pub show_advanced: bool,
+    /// When unset, the flag name is shown in kebab-case and aliases and
+    /// negations as declared.
+    pub flag_spelling: Option<FlagSpelling>,
+    /// Start command and topic help with the program name and version.
+    pub command_header: Option<bool>,
+    /// The namespace shown on relative environment variable names.
+    pub env_prefix: Option<String>,
+    /// The settings a method of this type fixed. They hold over a CLI's
+    /// defaults even at their default value.
+    pub pinned: Pinned,
+}
+/// Which help settings were fixed by a [`HelpOptions`] method rather than
+/// left as they were.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pinned {
+    width: bool,
+    flag_order: bool,
+    show_advanced: bool,
 }
 impl std::fmt::Debug for HelpOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -30,10 +64,17 @@ impl std::fmt::Debug for HelpOptions {
             .field("width", &self.width)
             .field("case_parity", &self.case_parity)
             .field("flag_order", &self.flag_order)
+            .field("group_order", &self.group_order)
+            .field("show_advanced", &self.show_advanced)
+            .field("flag_spelling", &self.flag_spelling)
+            .field("command_header", &self.command_header)
             .finish_non_exhaustive()
     }
 }
 impl HelpOptions {
+    /// Order flags by comparing their names. A comparator set here decides
+    /// the order whatever [`flag_order`](Self::flag_order) says. One from
+    /// the CLI's defaults applies unless the run sets `flag_order`.
     pub fn sort_flags(
         mut self,
         compare: impl Fn(&str, &str) -> std::cmp::Ordering + Send + Sync + 'static,
@@ -41,14 +82,105 @@ impl HelpOptions {
         self.sort_flags = Some(Arc::new(compare));
         self
     }
+    /// List these help groups first, in this order.
+    pub fn group_order(mut self, order: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.group_order = order.into_iter().map(Into::into).collect();
+        self
+    }
+    pub fn flag_spelling(mut self, spelling: FlagSpelling) -> Self {
+        self.flag_spelling = Some(spelling);
+        self
+    }
+    /// Start command and topic help with the program name and version.
+    pub fn command_header(mut self, enabled: bool) -> Self {
+        self.command_header = Some(enabled);
+        self
+    }
+    /// Wrap at this many columns. The width then holds over a CLI's default
+    /// even when it is the built-in 80, which a plain field cannot express.
+    ///
+    /// ```
+    /// use fujo::help::HelpOptions;
+    /// use fujo::{Cli, Command, RunOptions};
+    /// let narrow = HelpOptions { width: 20, ..Default::default() };
+    /// let app = Cli::new("app")
+    ///     .help(narrow)
+    ///     .default(Command::new("app").describe("Print one line of text").action(|_| Ok(())));
+    /// let help = |help| app.execute(["--help"], RunOptions { help, ..Default::default() }).stdout;
+    /// assert!(help(HelpOptions::default()).contains("Print one line of\ntext"));
+    /// assert!(help(HelpOptions::default().width(80)).contains("Print one line of text"));
+    /// ```
+    pub fn width(mut self, width: usize) -> Self {
+        self.width = width;
+        self.pinned.width = true;
+        self
+    }
+    /// List flags in this order, even over a CLI's default order or
+    /// comparator. A [`sort_flags`](Self::sort_flags) comparator set on
+    /// these options still wins.
+    pub fn flag_order(mut self, order: FlagOrder) -> Self {
+        self.flag_order = order;
+        self.pinned.flag_order = true;
+        self
+    }
+    /// List advanced flags or hide them, even over a CLI's default.
+    /// `--help=all` always lists them.
+    pub fn show_advanced(mut self, enabled: bool) -> Self {
+        self.show_advanced = enabled;
+        self.pinned.show_advanced = true;
+        self
+    }
+    /// Take from `defaults` every setting that is at its default and that no
+    /// method fixed.
+    pub(crate) fn inherit(&mut self, defaults: &HelpOptions) {
+        if !self.pinned.width && self.width == DEFAULT_WIDTH {
+            self.width = defaults.width;
+        }
+        if !self.pinned.flag_order && matches!(self.flag_order, FlagOrder::Alphabetical) {
+            self.flag_order = defaults.flag_order;
+        }
+        if !self.pinned.show_advanced && !self.show_advanced {
+            self.show_advanced = defaults.show_advanced;
+        }
+        if self.sort_flags.is_none() && !self.pinned.flag_order {
+            self.sort_flags = defaults.sort_flags.clone();
+        }
+        if self.group_order.is_empty() {
+            self.group_order = defaults.group_order.clone();
+        }
+        self.flag_spelling = self.flag_spelling.or(defaults.flag_spelling);
+        self.command_header = self.command_header.or(defaults.command_header);
+    }
 }
+const DEFAULT_WIDTH: usize = 80;
 impl Default for HelpOptions {
     fn default() -> Self {
         Self {
-            width: 80,
+            width: DEFAULT_WIDTH,
             case_parity: true,
             flag_order: FlagOrder::default(),
             sort_flags: None,
+            group_order: vec![],
+            show_advanced: false,
+            flag_spelling: None,
+            command_header: None,
+            env_prefix: None,
+            pinned: Pinned::default(),
+        }
+    }
+}
+struct Row {
+    label: String,
+    description: String,
+    /// A line below the entry, such as a long list of choices.
+    below: Option<String>,
+}
+impl Row {
+    fn new(label: impl Into<String>, description: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            description: description.into(),
+            below: None,
         }
     }
 }
@@ -79,24 +211,67 @@ pub fn root_help(program: &ProgramSchema, options: &HelpOptions) -> String {
             .commands
             .iter()
             .filter(|c| !c.hidden)
-            .map(|c| (c.name.clone(), c.description.clone()))
-            .chain(program.completions.then_some((
-                "completions <shell>".into(),
-                "Generate shell completions".into(),
-            )))
+            .map(|c| Row::new(&c.name, &c.description))
+            .chain(
+                program
+                    .completions
+                    .then(|| Row::new("completions <shell>", "Generate shell completions")),
+            )
             .collect(),
         options.width,
     );
     globals(&mut text, program, options.width);
     text
 }
-pub fn command_help(
-    command: &CommandSchema,
-    bin: &str,
-    options: &HelpOptions,
+fn shows(flag: &InputSchema, options: &HelpOptions) -> bool {
+    !flag.hidden && flag.accepts_argv() && (options.show_advanced || !flag.advanced)
+}
+/// Group names in display order: the configured order, then declaration
+/// order, then the ungrouped inputs.
+fn groups<'a>(
+    inputs: &[&'a InputSchema],
+    declared: &'a [InputSchema],
     program: Option<&ProgramSchema>,
-) -> String {
-    let mut flags: Vec<_> = command.flags.iter().filter(|f| !f.hidden).collect();
+    options: &HelpOptions,
+) -> Vec<(Option<&'a str>, Vec<&'a InputSchema>)> {
+    let order = if options.group_order.is_empty() {
+        program.map_or(&[][..], |program| &program.group_order[..])
+    } else {
+        &options.group_order[..]
+    };
+    let mut names: Vec<&str> = vec![];
+    for name in order
+        .iter()
+        .map(String::as_str)
+        .chain(declared.iter().filter_map(|input| input.group.as_deref()))
+    {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let mut sections = vec![];
+    for name in names {
+        let members: Vec<_> = inputs
+            .iter()
+            .copied()
+            .filter(|input| input.group.as_deref() == Some(name))
+            .collect();
+        if let Some(first) = members.first() {
+            sections.push((first.group.as_deref(), members));
+        }
+    }
+    let ungrouped: Vec<_> = inputs
+        .iter()
+        .copied()
+        .filter(|input| input.group.is_none())
+        .collect();
+    if !ungrouped.is_empty() {
+        sections.push((None, ungrouped));
+    }
+    sections
+}
+fn ordered_flags<'a>(command: &'a CommandSchema, options: &HelpOptions) -> Vec<&'a InputSchema> {
+    let mut flags: Vec<_> = command.flags.iter().filter(|f| shows(f, options)).collect();
     if let Some(compare) = &options.sort_flags {
         flags.sort_by(|a, b| compare(&a.name, &b.name));
     } else if matches!(options.flag_order, FlagOrder::Alphabetical) {
@@ -110,18 +285,159 @@ pub fn command_help(
             )
         });
     }
-    let lookup = crate::parse::flag_lookup(
-        &command.flags,
-        crate::parse::ParseOptions {
-            case_parity: options.case_parity,
-        },
-    );
-    let mut text = format!("{bin}\n");
+    flags
+}
+/// The spellings that reach a command's flags: those its parser reads, less
+/// the ones the CLI takes first.
+struct Spellings<'a> {
+    lookup: BTreeMap<String, (&'a InputSchema, bool)>,
+    /// The long built-in flags of the CLI, without their dashes.
+    builtins: Vec<&'static str>,
+}
+impl<'a> Spellings<'a> {
+    fn of(
+        command: &'a CommandSchema,
+        program: Option<&ProgramSchema>,
+        options: &HelpOptions,
+    ) -> Self {
+        Self {
+            lookup: crate::parse::flag_lookup(
+                &command.flags,
+                crate::parse::ParseOptions {
+                    case_parity: options.case_parity,
+                },
+            ),
+            builtins: program.map_or(vec![], |program| {
+                program
+                    .global_flags()
+                    .iter()
+                    .map(|flag| flag.long.trim_start_matches('-'))
+                    .collect()
+            }),
+        }
+    }
+    /// The kebab form of a spelling, when it reaches this flag.
+    fn kebab(&self, flag: &InputSchema, name: &str, negated: bool) -> Option<String> {
+        if name.contains('-') {
+            return None;
+        }
+        let kebab = crate::parse::kebab_case(name);
+        (kebab != name
+            && !self.builtins.contains(&kebab.as_str())
+            && self
+                .lookup
+                .get(&kebab)
+                .is_some_and(|(target, n)| target.name == flag.name && *n == negated))
+        .then_some(kebab)
+    }
+    /// The flag name in kebab-case, when that spelling reaches the flag.
+    fn canonical(&self, flag: &InputSchema) -> String {
+        let canonical = crate::parse::canonical_flag_name_with(&self.lookup, flag);
+        if canonical != flag.name && self.builtins.contains(&canonical.as_str()) {
+            flag.name.clone()
+        } else {
+            canonical
+        }
+    }
+}
+fn flag_rows(spellings: &Spellings, flags: &[&InputSchema], options: &HelpOptions) -> Vec<Row> {
+    flags
+        .iter()
+        .map(|flag| {
+            let spell = |name: &str, negated: bool| match options.flag_spelling {
+                Some(FlagSpelling::Kebab) => spellings
+                    .kebab(flag, name, negated)
+                    .unwrap_or_else(|| name.to_owned()),
+                _ => name.to_owned(),
+            };
+            let canonical = match options.flag_spelling {
+                Some(FlagSpelling::Declared) => flag.name.clone(),
+                _ => spellings.canonical(flag),
+            };
+            let names = flag
+                .aliases
+                .iter()
+                .filter(|a| !a.hidden)
+                .map(|a| (spell(&a.name, false), false))
+                .chain(std::iter::once((canonical, false)))
+                .chain(
+                    flag.negated_name
+                        .as_deref()
+                        .map(|name| (spell(name, true), true)),
+                )
+                .map(|(name, negated)| {
+                    let name = crate::parse::spelling(&name);
+                    let long = name.starts_with("--");
+                    if flag.value_arity == crate::schema::ValueArity::Optional {
+                        let separator = if long { "=" } else { "" };
+                        format!(
+                            "{name}[{separator}<{}>]",
+                            flag.value_hint.as_deref().unwrap_or("value")
+                        )
+                    } else if flag.separate_value && long && !negated {
+                        // Only a positive long spelling takes the next word.
+                        format!("{name} [true|false]")
+                    } else {
+                        name
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let hint = if flag.value_arity == crate::schema::ValueArity::Required {
+                format!(
+                    " <{}>{}",
+                    flag.value_hint.as_deref().unwrap_or("value"),
+                    if flag.variadic { "..." } else { "" }
+                )
+            } else {
+                String::new()
+            };
+            input_row(format!("{names}{hint}"), flag, options)
+        })
+        .collect()
+}
+fn header(program: Option<&ProgramSchema>, options: &HelpOptions) -> String {
+    match program {
+        Some(program) if options.command_header == Some(true) => format!(
+            "{}{}\n\n",
+            program.name,
+            program
+                .version
+                .as_ref()
+                .map(|v| format!(" {v}"))
+                .unwrap_or_default()
+        ),
+        _ => String::new(),
+    }
+}
+pub fn command_help(
+    command: &CommandSchema,
+    bin: &str,
+    options: &HelpOptions,
+    program: Option<&ProgramSchema>,
+) -> String {
+    let mut text = header(program, options);
+    if !text.is_empty() && program.is_some_and(|program| program.name == bin) {
+        // The header already names the default command.
+        text.pop();
+    } else {
+        let _ = writeln!(text, "{bin}");
+    }
     if !command.description.is_empty() {
         let _ = writeln!(text, "\n{}", wrap(&command.description, options.width, 0));
     }
-    let args = command
+    if let Some(details) = &command.details {
+        text.push('\n');
+        for line in details.lines() {
+            let _ = writeln!(text, "{}", wrap(line, options.width, 0));
+        }
+    }
+    let positionals: Vec<_> = command
         .args
+        .iter()
+        .filter(|arg| arg.accepts_argv())
+        .collect();
+    let args = positionals
         .iter()
         .map(|a| {
             format!(
@@ -140,61 +456,63 @@ pub fn command_help(
         } else {
             " <command>"
         },
-        if command.flags.is_empty() {
-            ""
-        } else {
+        if command.flags.iter().any(InputSchema::accepts_argv) {
             " [options]"
+        } else {
+            ""
         }
     );
-    entries(
-        &mut text,
-        "Arguments",
-        command
+    let visible: Vec<_> = positionals.into_iter().filter(|a| !a.hidden).collect();
+    for (group, members) in groups(&visible, &command.args, program, options) {
+        entries(
+            &mut text,
+            &group.map_or("Arguments".to_owned(), |group| format!("{group} arguments")),
+            members
+                .into_iter()
+                .map(|a| input_row(a.name.clone(), a, options))
+                .collect(),
+            options.width,
+        );
+    }
+    let flags = ordered_flags(command, options);
+    let spellings = Spellings::of(command, program, options);
+    for (group, members) in groups(&flags, &command.flags, program, options) {
+        entries(
+            &mut text,
+            &group.map_or("Options".to_owned(), |group| format!("{group} options")),
+            flag_rows(&spellings, &members, options),
+            options.width,
+        );
+    }
+    // A rule is listed when each of its inputs can be given on the command
+    // line and, for a flag, is not left to `--help=all`.
+    let shown = |input: &crate::schema::InputRef| match input.surface {
+        crate::schema::Surface::Arg => command
             .args
             .iter()
-            .filter(|a| !a.hidden)
-            .map(|a| (a.name.clone(), description(a)))
-            .collect(),
-        options.width,
-    );
-    entries(
-        &mut text,
-        "Options",
-        flags
-            .into_iter()
-            .map(|flag| {
-                let names = flag
-                    .aliases
-                    .iter()
-                    .filter(|a| !a.hidden)
-                    .map(|a| crate::parse::spelling(&a.name))
-                    .chain(std::iter::once(crate::parse::spelling(
-                        &crate::parse::canonical_flag_name_with(&lookup, flag),
-                    )))
-                    .chain(flag.negated_name.as_deref().map(crate::parse::spelling))
-                    .map(|name| {
-                        if flag.value_arity == crate::schema::ValueArity::Optional {
-                            let separator = if name.starts_with("--") { "=" } else { "" };
-                            format!(
-                                "{name}[{separator}<{}>]",
-                                flag.value_hint.as_deref().unwrap_or("value")
-                            )
-                        } else {
-                            name
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let hint = if flag.value_arity == crate::schema::ValueArity::Required {
-                    format!(" <{}>", flag.value_hint.as_deref().unwrap_or("value"))
-                } else {
-                    String::new()
-                };
-                (format!("{names}{hint}"), description(flag))
-            })
-            .collect(),
-        options.width,
-    );
+            .find(|arg| arg.name == input.name)
+            .is_none_or(InputSchema::accepts_argv),
+        crate::schema::Surface::Flag => command
+            .flags
+            .iter()
+            .find(|flag| flag.name == input.name)
+            .is_none_or(|flag| flag.accepts_argv() && (options.show_advanced || !flag.advanced)),
+    };
+    let constraints: Vec<_> = command
+        .constraints
+        .iter()
+        .filter(|constraint| constraint.inputs.iter().all(shown))
+        .collect();
+    if !constraints.is_empty() {
+        text.push_str("\nConstraints:\n");
+        for constraint in constraints {
+            let _ = writeln!(
+                text,
+                "  {}",
+                wrap(&constraint.describe(), options.width.saturating_sub(2), 2)
+            );
+        }
+    }
     entries(
         &mut text,
         "Commands",
@@ -202,10 +520,43 @@ pub fn command_help(
             .commands
             .iter()
             .filter(|c| !c.hidden)
-            .map(|c| (c.name.clone(), c.description.clone()))
+            .map(|c| Row::new(&c.name, &c.description))
             .collect(),
         options.width,
     );
+    if program.is_some_and(|program| program.builtins.help) {
+        let mut topics: Vec<_> = command
+            .help_topics
+            .iter()
+            .map(|topic| {
+                let grouped = |input: &InputSchema| input.group.as_deref() == Some(&topic.group);
+                Row::new(
+                    format!("--help={}", topic.name),
+                    format!(
+                        "Show {} {}",
+                        topic.group,
+                        if command.flags.iter().any(grouped) {
+                            "options"
+                        } else {
+                            "arguments"
+                        }
+                    ),
+                )
+            })
+            .collect();
+        if !options.show_advanced
+            && command
+                .flags
+                .iter()
+                .any(|flag| flag.advanced && !flag.hidden && flag.accepts_argv())
+        {
+            topics.push(Row::new(
+                "--help=all",
+                "Show every option, including advanced ones",
+            ));
+        }
+        entries(&mut text, "Help topics", topics, options.width);
+    }
     if let Some(program) = program {
         globals(&mut text, program, options.width);
     }
@@ -216,21 +567,72 @@ pub fn command_help(
             command
                 .examples
                 .iter()
-                .map(|e| (e.command.replace("{bin}", bin), e.description.clone()))
+                .map(|e| Row::new(e.command.replace("{bin}", bin), &e.description))
                 .collect(),
             options.width,
         );
     }
     text
 }
+/// Help for one input group of a command: its arguments, then its flags,
+/// advanced ones included.
+///
+/// ```
+/// use fujo::command::CommandSchema;
+/// use fujo::{flag, help};
+/// let check = CommandSchema::new("check")
+///     .flag(flag::parse::<u16>("jobs").group("Runners").describe("Parallel jobs").into_schema())
+///     .flag(flag::boolean("isolate").group("Runners").advanced().into_schema())
+///     .flag(flag::boolean("verbose").into_schema())
+///     .help_topic("runners", "Runners");
+/// assert_eq!(
+///     help::topic_help(&check, "Runners", &Default::default(), None),
+///     "Runners options:\n  --isolate       [default: false]\n  --jobs <value>  Parallel jobs\n",
+/// );
+/// ```
+pub fn topic_help(
+    command: &CommandSchema,
+    group: &str,
+    options: &HelpOptions,
+    program: Option<&ProgramSchema>,
+) -> String {
+    let options = HelpOptions {
+        show_advanced: true,
+        ..options.clone()
+    };
+    let grouped = |input: &&InputSchema| input.group.as_deref() == Some(group);
+    let flags: Vec<_> = ordered_flags(command, &options)
+        .into_iter()
+        .filter(grouped)
+        .collect();
+    let mut text = String::new();
+    entries(
+        &mut text,
+        &format!("{group} arguments"),
+        command
+            .args
+            .iter()
+            .filter(|arg| arg.accepts_argv() && !arg.hidden)
+            .filter(grouped)
+            .map(|arg| input_row(arg.name.clone(), arg, &options))
+            .collect(),
+        options.width,
+    );
+    entries(
+        &mut text,
+        &format!("{group} options"),
+        flag_rows(&Spellings::of(command, program, &options), &flags, &options),
+        options.width,
+    );
+    format!(
+        "{}{}",
+        header(program, &options),
+        text.trim_start_matches('\n')
+    )
+}
 fn globals(text: &mut String, program: &ProgramSchema, width: usize) {
     let rows = program
-        .builtins
-        .global_flags(
-            program.version.is_some(),
-            program.completions,
-            program.config,
-        )
+        .global_flags()
         .into_iter()
         .map(|flag| {
             let mut label = String::new();
@@ -241,19 +643,32 @@ fn globals(text: &mut String, program: &ProgramSchema, width: usize) {
             if let Some(value) = flag.value {
                 let _ = write!(label, " <{}>", value.hint());
             }
-            (label, flag.description.into())
+            Row::new(label, flag.description)
         })
         .collect();
     entries(text, "Global options", rows, width);
 }
-fn description(input: &InputSchema) -> String {
+/// Choice lists longer than this move to their own line below the entry.
+const INLINE_CHOICES: usize = 40;
+fn input_row(label: String, input: &InputSchema, options: &HelpOptions) -> Row {
     let mut description = input.description.clone();
     let mut notes = vec![];
+    let mut below = None;
     if input.required {
         notes.push("required".into());
     }
-    if !input.enum_values.is_empty() {
-        notes.push(format!("choices: {}", input.enum_values.join(", ")));
+    let choices = input
+        .element
+        .as_deref()
+        .filter(|_| input.enum_values.is_empty())
+        .map_or(&input.enum_values, |element| &element.enum_values);
+    if !choices.is_empty() {
+        let list = choices.join(", ");
+        if visible_width(&list) > INLINE_CHOICES {
+            below = Some(format!("Choices: {list}"));
+        } else {
+            notes.push(format!("choices: {list}"));
+        }
     }
     for (label, targets) in [
         ("conflicts with", &input.conflicts),
@@ -271,8 +686,8 @@ fn description(input: &InputSchema) -> String {
             notes.push(format!("{label}: {names}"));
         }
     }
-    if !input.env_vars.is_empty() {
-        notes.push(format!("env: {}", input.env_vars.join(", ")));
+    if let Some(env) = input.env_label(options.env_prefix.as_deref()) {
+        notes.push(format!("env: {env}"));
     }
     if input.has_default() {
         match &input.default_description {
@@ -298,41 +713,51 @@ fn description(input: &InputSchema) -> String {
         }
         let _ = write!(description, "[{}]", notes.join("; "));
     }
-    description
+    Row {
+        label,
+        description,
+        below,
+    }
 }
-fn entries(text: &mut String, title: &str, rows: Vec<(String, String)>, width: usize) {
+fn entries(text: &mut String, title: &str, rows: Vec<Row>, width: usize) {
     if rows.is_empty() {
         return;
     }
     let _ = writeln!(text, "\n{title}:");
     let column = rows
         .iter()
-        .map(|(label, _)| visible_width(label))
+        .map(|row| visible_width(&row.label))
         .max()
         .unwrap_or(0)
         .min(width / 2);
-    for (label, description) in rows {
-        if description.is_empty() {
+    let wide = width.saturating_sub(column + 4).max(10);
+    for row in rows {
+        let label = &row.label;
+        if row.description.is_empty() {
             let _ = writeln!(text, "  {label}");
-            continue;
-        }
-        let prefix = if visible_width(&label) > column {
-            format!("  {label}\n{}", " ".repeat(column + 4))
         } else {
-            format!(
-                "  {label}{}",
-                " ".repeat(column + 2 - visible_width(&label))
-            )
-        };
-        text.push_str(&prefix);
-        text.push_str(&wrap(
-            &description,
-            width.saturating_sub(column + 4).max(10),
-            column + 4,
-        ));
-        text.push('\n');
+            // A label that would crowd the table leaves the description to
+            // the next line.
+            let prefix = if visible_width(label) > column {
+                format!("  {label}\n{}", " ".repeat(column + 4))
+            } else {
+                format!("  {label}{}", " ".repeat(column + 2 - visible_width(label)))
+            };
+            text.push_str(&prefix);
+            text.push_str(&wrap(&row.description, wide, column + 4));
+            text.push('\n');
+        }
+        if let Some(below) = &row.below {
+            let _ = writeln!(
+                text,
+                "{}{}",
+                " ".repeat(column + 4),
+                wrap(below, wide, column + 4)
+            );
+        }
     }
 }
+/// Wrap to `width` columns. Line breaks and indentation in `text` reflow.
 fn wrap(text: &str, width: usize, indent: usize) -> String {
     let mut result = String::new();
     let mut column = 0;

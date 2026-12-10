@@ -47,6 +47,9 @@ enum Values {
     Text,
     Files,
     Choices(Vec<String>),
+    /// Candidates the program computes when asked, and the values a script
+    /// offers when the program is missing or declines to answer.
+    Dynamic(Box<Values>),
     Collection {
         element: Box<Values>,
         delimiter: Option<String>,
@@ -58,9 +61,26 @@ impl Values {
         if input.hidden {
             return Self::Text;
         }
+        if input.dynamic_completion {
+            return Self::Dynamic(Box::new(Self::fixed(input)));
+        }
+        Self::fixed(input)
+    }
+    /// The values a script can hold itself.
+    fn fixed(input: &InputSchema) -> Self {
         if let Some(element) = &input.element {
+            let element = match Self::of(element) {
+                // Suggestions are declared on the collection and name its
+                // elements. The value of a key/value entry has none.
+                Self::Text | Self::Files
+                    if !input.suggestions.is_empty() && input.kind != Kind::KeyValue =>
+                {
+                    Self::Choices(input.suggestions.clone())
+                }
+                element => element,
+            };
             return Self::Collection {
-                element: Box::new(Self::of(element)),
+                element: Box::new(element),
                 delimiter: match &input.cli_split {
                     Split::Delimiter(value) => Some(value.as_str().to_owned()),
                     _ => None,
@@ -71,10 +91,19 @@ impl Values {
         let target = input;
         if !target.enum_values.is_empty() {
             Self::Choices(target.enum_values.clone())
+        } else if !target.suggestions.is_empty() {
+            Self::Choices(target.suggestions.clone())
         } else if target.kind == Kind::Path {
             Self::Files
         } else {
             Self::Text
+        }
+    }
+    /// What the static rules of a script complete.
+    fn fallback(&self) -> &Self {
+        match self {
+            Self::Dynamic(fixed) => fixed,
+            values => values,
         }
     }
     fn global(value: GlobalValue) -> Self {
@@ -93,6 +122,8 @@ struct Positional {
 
 struct Node {
     abbreviate_long_options: bool,
+    /// Whether a constraint can rule out some of the flags.
+    guarded: bool,
     path: String,
     flags: Vec<InputSchema>,
     args: Vec<InputSchema>,
@@ -256,6 +287,25 @@ impl Node {
         }));
         forms
     }
+    /// Long spellings whose flag takes every following word as a value.
+    fn variadic_forms(&self, options: ParseOptions) -> Vec<String> {
+        self.long_forms(options, |flag| flag.variadic && flag.expects_value())
+    }
+    /// Long spellings that a separate `true` or `false` may follow.
+    fn boolean_forms(&self, options: ParseOptions) -> Vec<String> {
+        self.long_forms(options, |flag| flag.separate_value)
+    }
+    fn long_forms(
+        &self,
+        options: ParseOptions,
+        keep: impl Fn(&InputSchema) -> bool,
+    ) -> Vec<String> {
+        self.lookup(options)
+            .into_iter()
+            .filter(|(name, (flag, negated))| !negated && name.chars().count() > 1 && keep(flag))
+            .map(|(name, _)| fujo_core::parse::spelling(&name))
+            .collect()
+    }
     fn positionals(&self) -> Vec<Positional> {
         self.args
             .iter()
@@ -293,7 +343,7 @@ impl Node {
             .chain(self.visible_flags().flat_map(|flag| {
                 self.forms(&lookup, flag)
                     .into_iter()
-                    .map(move |form| (form, flag.description.clone(), false))
+                    .map(move |form| (form, plain(&flag.description), false))
             }))
             .chain(globals.iter().flat_map(|global| {
                 std::iter::once(global.long)
@@ -343,9 +393,10 @@ fn nodes(program: &ProgramSchema) -> Vec<Node> {
             let propagated: Vec<_> = flags.iter().filter(|f| f.propagate).cloned().collect();
             nodes.push(Node {
                 abbreviate_long_options: false,
+                guarded: command.has_exclusions(),
                 path: path.clone(),
-                flags,
-                args: command.args.clone(),
+                flags: typed(flags),
+                args: typed(command.args.clone()),
                 children: children(&command.commands),
             });
             walk(&command.commands, &path, &propagated, nodes);
@@ -355,13 +406,19 @@ fn nodes(program: &ProgramSchema) -> Vec<Node> {
     flags.extend(program.default.iter().flat_map(|c| c.flags.iter().cloned()));
     let mut nodes = vec![Node {
         abbreviate_long_options: false,
-        path: String::new(),
-        flags,
-        args: program
+        guarded: program
             .default
-            .iter()
-            .flat_map(|c| c.args.iter().cloned())
-            .collect(),
+            .as_ref()
+            .is_some_and(CommandSchema::has_exclusions),
+        path: String::new(),
+        flags: typed(flags),
+        args: typed(
+            program
+                .default
+                .iter()
+                .flat_map(|c| c.args.iter().cloned())
+                .collect(),
+        ),
         children: children(&program.commands),
     }];
     if program.completions {
@@ -381,6 +438,7 @@ fn nodes(program: &ProgramSchema) -> Vec<Node> {
     if program.completions {
         nodes.push(Node {
             abbreviate_long_options: false,
+            guarded: false,
             path: "completions".into(),
             flags: vec![],
             args: vec![],
@@ -396,9 +454,53 @@ fn children(commands: &[CommandSchema]) -> Vec<(String, String, String)> {
         .flat_map(|c| {
             std::iter::once(&c.name)
                 .chain(&c.aliases)
-                .map(move |name| (name.clone(), c.name.clone(), c.description.clone()))
+                .map(move |name| (name.clone(), c.name.clone(), plain(&c.description)))
         })
         .collect()
+}
+/// The inputs a user can type. An input read from stdin alone has no
+/// spelling and takes no position.
+fn typed(inputs: Vec<InputSchema>) -> Vec<InputSchema> {
+    inputs
+        .into_iter()
+        .filter(InputSchema::accepts_argv)
+        .collect()
+}
+/// Text without terminal styling, hyperlinks, or line breaks.
+fn plain(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.next() {
+                // CSI: parameters, then one final byte.
+                Some('[') => {
+                    for c in chars.by_ref() {
+                        if ('\x40'..='\x7e').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                // OSC: text up to BEL or the string terminator.
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\r' | '\n' | '\t' => {
+                if !plain.ends_with(' ') {
+                    plain.push(' ');
+                }
+            }
+            c if c.is_control() => {}
+            c => plain.push(c),
+        }
+    }
+    plain.trim().to_owned()
 }
 fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
@@ -482,11 +584,7 @@ pub fn generate_with_config(
         node.abbreviate_long_options = config.abbreviate_long_options;
     }
     let function = identifier(&program.name);
-    let globals = program.builtins.global_flags(
-        program.version.is_some(),
-        program.completions,
-        program.config,
-    );
+    let globals = program.global_flags();
     let script = match shell {
         Shell::Bash | Shell::Zsh => posix(program, &nodes, &globals, &function, shell, options),
         Shell::Fish => fish(program, &nodes, &globals, &function, options),
@@ -543,6 +641,8 @@ fn posix_short(nodes: &[Node], globals: &[GlobalFlag], options: ParseOptions) ->
 }
 
 fn posix_values(values: &Values, bash: bool) -> String {
+    // The static rules run only after the program declined to answer.
+    let values = values.fallback();
     if let Values::Collection {
         element,
         delimiter,
@@ -580,13 +680,53 @@ fn posix_values(values: &Values, bash: bool) -> String {
             "      compopt -o filenames 2>/dev/null\n      COMPREPLY=(); while IFS= read -r token; do COMPREPLY+=(\"$prefix$token\"); done < <(compgen -f -- \"$value_cur\")\n"
         } else { "      _files; return\n" }),
         Values::Text => return if bash { "      COMPREPLY=(); return\n" } else { "      return 1\n" }.into(),
-        Values::Collection { .. } => unreachable!(),
+        Values::Collection { .. } | Values::Dynamic(_) => unreachable!(),
     }
     if bash {
-        // Readline replaces only the suffix after its last word-break character.
-        script.push_str("      local discard='' part='' rest=\"$cur\" char\n      while [[ -n $rest ]]; do\n        char=\"${rest%\"${rest#?}\"}\"; rest=\"${rest#?}\"; part+=\"$char\"\n        [[ $COMP_WORDBREAKS == *\"$char\"* ]] && discard=\"$part\"\n      done\n      if [[ -n $discard ]]; then for i in \"${!COMPREPLY[@]}\"; do COMPREPLY[i]=\"${COMPREPLY[i]#\"$discard\"}\"; done; fi\n      return\n");
+        script.push_str(BASH_DISCARD);
     }
     script
+}
+/// Readline replaces only the suffix after its last word-break character.
+const BASH_DISCARD: &str = "      local discard='' part='' rest=\"$cur\" char\n      while [[ -n $rest ]]; do\n        char=\"${rest%\"${rest#?}\"}\"; rest=\"${rest#?}\"; part+=\"$char\"\n        [[ $COMP_WORDBREAKS == *\"$char\"* ]] && discard=\"$part\"\n      done\n      if [[ -n $discard ]]; then for i in \"${!COMPREPLY[@]}\"; do COMPREPLY[i]=\"${COMPREPLY[i]#\"$discard\"}\"; done; fi\n      return\n";
+
+/// Ask the program for candidates before the static rules run. Exit status
+/// 0 makes its answer final, even when it is empty.
+fn posix_dynamic(program: &ProgramSchema, function: &str, bash: bool) -> String {
+    let name = quote(&program.name);
+    if bash {
+        format!(
+            "  local dynamic unquoted\n  local -a argv=()\n  for token in \"${{words[@]:1:cword-1}}\" \"$cur\"; do\n    {function}_unquote \"$token\"; argv+=(\"$unquoted\")\n  done\n  if dynamic=$(command {name} __complete -- \"${{argv[@]}}\" 2>/dev/null); then\n    COMPREPLY=()\n    while IFS= read -r token; do\n      [[ -n $token ]] || continue\n      [[ $token == *[!A-Za-z0-9_@%+=:,./-]* ]] && printf -v token %q \"$token\"\n      COMPREPLY+=(\"$token\")\n    done <<< \"$dynamic\"\n{BASH_DISCARD}  fi\n"
+        )
+    } else {
+        // Zsh ties a local `path` to `PATH`, so this runs before the scan
+        // declares its variables.
+        format!(
+            "  local dynamic\n  local -a dynamic_words=(\"${{(@Q)words[2,CURRENT-1]}}\" \"${{(Q)words[CURRENT]}}\") dynamic_candidates\n  if dynamic=$(command {name} __complete -- \"${{dynamic_words[@]}}\" 2>/dev/null); then\n    if [[ -n $dynamic ]]; then\n      dynamic_candidates=(\"${{(@f)dynamic}}\")\n      compadd -- \"${{dynamic_candidates[@]}}\"\n    fi\n    return 0\n  fi\n"
+        )
+    }
+}
+/// Remove one level of shell quoting without evaluating anything.
+fn bash_unquote(function: &str) -> String {
+    format!(
+        r#"{function}_unquote() {{
+  local text="$1" out='' char quote=''
+  while [[ -n $text ]]; do
+    char="${{text:0:1}}"; text="${{text:1}}"
+    if [[ $quote == "'" ]]; then
+      if [[ $char == "'" ]]; then quote=''; else out+="$char"; fi
+    elif [[ $quote == '"' ]]; then
+      if [[ $char == '"' ]]; then quote=''
+      elif [[ $char == '\' && ${{text:0:1}} == [\"\\\$\`] ]]; then out+="${{text:0:1}}"; text="${{text:1}}"
+      else out+="$char"; fi
+    elif [[ $char == "'" || $char == '"' ]]; then quote="$char"
+    elif [[ $char == '\' && -n $text ]]; then out+="${{text:0:1}}"; text="${{text:1}}"
+    else out+="$char"; fi
+  done
+  unquoted="$out"
+}}
+"#
+    )
 }
 
 fn posix(
@@ -600,18 +740,43 @@ fn posix(
     let bash = shell == Shell::Bash;
     let mut script = if bash {
         format!(
-            "{function}() {{\n  local cur prev path='' token i skip=0 pos=0 literal=0 files=0 cword\n  local pending='' short_flag short_tail short_prefix short_char short_required delimiter\n  local -a words candidates=() extra=()\n  if type _comp_get_words &>/dev/null; then\n    _comp_get_words -n =: cur prev words cword\n  elif type _get_comp_words_by_ref &>/dev/null; then\n    _get_comp_words_by_ref -n =: cur prev words cword\n  else\n    words=(); cword=0\n    for ((i=0; i<${{#COMP_WORDS[@]}}; i++)); do\n      if (( i > 0 )) && [[ ${{COMP_WORDS[i]}} == =* || ${{COMP_WORDS[i]}} == :* || ${{COMP_WORDS[i-1]}} == *= || ${{COMP_WORDS[i-1]}} == *: ]]; then\n        words[${{#words[@]}}-1]+=${{COMP_WORDS[i]}}\n      else\n        words+=(\"${{COMP_WORDS[i]}}\")\n      fi\n      (( i == COMP_CWORD )) && cword=$((${{#words[@]}}-1))\n    done\n    cur=${{words[cword]}} prev=${{words[cword-1]}}\n  fi\n  for ((i=1; i<cword; i++)); do\n"
+            "{function}() {{\n  local cur prev path='' token i skip=0 pos=0 literal=0 files=0 cword\n  local pending='' many='' truth=0 short_flag short_tail short_prefix short_char short_required delimiter\n  local -a words candidates=() extra=()\n  if type _comp_get_words &>/dev/null; then\n    _comp_get_words -n =: cur prev words cword\n  elif type _get_comp_words_by_ref &>/dev/null; then\n    _get_comp_words_by_ref -n =: cur prev words cword\n  else\n    words=(); cword=0\n    for ((i=0; i<${{#COMP_WORDS[@]}}; i++)); do\n      if (( i > 0 )) && [[ ${{COMP_WORDS[i]}} == =* || ${{COMP_WORDS[i]}} == :* || ${{COMP_WORDS[i-1]}} == *= || ${{COMP_WORDS[i-1]}} == *: ]]; then\n        words[${{#words[@]}}-1]+=${{COMP_WORDS[i]}}\n      else\n        words+=(\"${{COMP_WORDS[i]}}\")\n      fi\n      (( i == COMP_CWORD )) && cword=$((${{#words[@]}}-1))\n    done\n    cur=${{words[cword]}} prev=${{words[cword-1]}}\n  fi\n  for ((i=1; i<cword; i++)); do\n"
         )
     } else {
         format!(
-            "#compdef {}\n{function}() {{\n  local cur=\"$words[CURRENT]\" prev=\"$words[CURRENT-1]\" path='' token i skip=0 pos=0 literal=0 files=0\n  local pending='' short_flag short_tail short_prefix short_char short_required delimiter\n  local -a candidates extra commands flags\n  for ((i=2; i<CURRENT; i++)); do\n",
+            "#compdef {}\n{function}() {{\n  local cur=\"$words[CURRENT]\" prev=\"$words[CURRENT-1]\" path='' token i skip=0 pos=0 literal=0 files=0\n  local pending='' many='' truth=0 short_flag short_tail short_prefix short_char short_required delimiter\n  local -a candidates extra commands flags\n  for ((i=2; i<CURRENT; i++)); do\n",
             program.name
         )
     };
-    script.push_str("    token=\"${words[i]}\"\n    (( skip )) && { skip=0; pending=''; continue; }\n    (( literal )) && { pos=$((pos+1)); continue; }\n    [[ $token == -- ]] && { literal=1; continue; }\n" );
+    if program.has_dynamic_completion() {
+        let anchor = if bash { "  for ((i=" } else { "  local cur=" };
+        let scan = script.rfind(anchor).unwrap_or(script.len());
+        script.insert_str(scan, &posix_dynamic(program, function, bash));
+        if bash {
+            script.insert_str(0, &bash_unquote(function));
+        }
+    }
+    script.push_str("    token=\"${words[i]}\"\n    (( skip )) && { skip=0; pending=''; continue; }\n    (( literal )) && { pos=$((pos+1)); continue; }\n    [[ $token == -- ]] && { literal=1; many=''; continue; }\n    if (( truth )); then truth=0; case \"$token\" in true|false|1|0) continue ;; esac; fi\n    if [[ -n $many ]]; then [[ $token == -?* ]] || continue; many=''; fi\n" );
     script.push_str(&posix_short(nodes, globals, options));
     script.push_str("    if [[ -n $short_flag ]]; then [[ -z $short_tail && $short_required == 1 ]] && { skip=1; pending=\"$short_flag\"; }; continue; fi\n    case \"$path:$token\" in\n");
     for node in nodes {
+        // A variadic flag keeps taking words until the next flag.
+        for form in node.variadic_forms(options) {
+            let key = quote(&node.keyed(&form));
+            let inline = quote(&node.keyed(&format!("{form}=")));
+            let _ = writeln!(
+                script,
+                "      {key}) skip=1; pending=\"$token\"; many=\"$token\"; continue ;;\n      {inline}*) many=\"${{token%%=*}}\"; continue ;;"
+            );
+        }
+        let truthy = node
+            .boolean_forms(options)
+            .iter()
+            .map(|form| quote(&node.keyed(form)))
+            .collect::<Vec<_>>();
+        if !truthy.is_empty() {
+            let _ = writeln!(script, "      {}) truth=1; continue ;;", truthy.join("|"));
+        }
         let required = node
             .required_forms(globals, options)
             .iter()
@@ -633,7 +798,7 @@ fn posix(
             );
         }
     }
-    script.push_str("      *) [[ $token == -?* ]] || pos=$((pos+1)) ;;\n    esac\n  done\n  local value_cur=\"$cur\" prefix='' value_flag=\"$pending\"\n  if [[ $cur == --*=* ]]; then value_flag=\"${cur%%=*}\"; value_cur=\"${cur#*=}\"; prefix=\"${cur%%=*}=\"; fi\n");
+    script.push_str("      *) [[ $token == -?* ]] || pos=$((pos+1)) ;;\n    esac\n  done\n  local value_cur=\"$cur\" prefix='' value_flag=\"$pending\"\n  [[ -z $value_flag && -n $many && $cur != -?* ]] && value_flag=\"$many\"\n  if [[ $cur == --*=* ]]; then value_flag=\"${cur%%=*}\"; value_cur=\"${cur#*=}\"; prefix=\"${cur%%=*}=\"; fi\n");
     script.push_str("  token=\"$cur\"\n");
     script.push_str(&posix_short(nodes, globals, options));
     script.push_str("  if [[ -n $short_flag && -n $short_tail ]]; then value_flag=\"$short_flag\"; value_cur=\"$short_tail\"; prefix=\"$short_prefix\"; fi\n");
@@ -658,7 +823,7 @@ fn posix(
             } else {
                 format!("(( pos == {} ))", positional.index)
             };
-            let action = match &positional.values {
+            let action = match positional.values.fallback() {
                 Values::Collection { .. } => {
                     let _ = writeln!(
                         script,
@@ -669,7 +834,7 @@ fn posix(
                     script.push_str("    fi\n");
                     continue;
                 }
-                Values::Text => continue,
+                Values::Text | Values::Dynamic(_) => continue,
                 Values::Files => "files=1".to_owned(),
                 Values::Choices(choices) => format!("extra+=({})", words(choices)),
             };
@@ -711,6 +876,14 @@ fn posix(
         let _ = writeln!(script, "    {}) {matches} ;;", quote(&node.path));
     }
     script.push_str("  esac\n  fi\n");
+    if program.has_dynamic_completion() {
+        // A declined request lists the spellings of flags a constraint rules out.
+        script.push_str(if bash {
+            "  local -a kept=()\n  for token in \"${candidates[@]}\"; do\n    [[ $'\\n'$dynamic$'\\n' == *$'\\n'\"$token\"$'\\n'* ]] || kept+=(\"$token\")\n  done\n  candidates=(\"${kept[@]}\")\n"
+        } else {
+            "  if [[ -n $dynamic ]]; then\n    local -a kept=()\n    local spec blocked\n    for spec in \"${flags[@]}\"; do\n      for blocked in \"${(@f)dynamic}\"; do\n        blocked=${${blocked//\\\\/\\\\\\\\}//:/\\\\:}\n        [[ $spec == \"$blocked\" || $spec == \"$blocked\":* ]] && continue 2\n      done\n      kept+=(\"$spec\")\n    done\n    flags=(\"${kept[@]}\")\n  fi\n"
+        });
+    }
     if bash {
         script.push_str("  candidates+=(\"${extra[@]}\")\n  COMPREPLY=(); for token in \"${candidates[@]}\"; do [[ $token == \"$cur\"* ]] && COMPREPLY+=(\"$token\"); done\n  if (( files )); then\n    compopt -o filenames 2>/dev/null\n    while IFS= read -r token; do COMPREPLY+=(\"$token\"); done < <(compgen -f -- \"$cur\")\n  fi\n}\n");
         let _ = writeln!(script, "complete -F {function} -- {}", quote(&program.name));
@@ -800,15 +973,20 @@ end
     )
 }
 fn fish_collection_action(values: &Values, function: &str) -> String {
-    let Values::Collection {
-        element,
-        delimiter,
-        keyed,
-    } = values
-    else {
-        unreachable!()
+    fish_quote(&format!("({})", fish_collection_call(values, function)))
+}
+/// The helper call that completes one word of these values. A plain value is
+/// a collection of one element.
+fn fish_collection_call(values: &Values, function: &str) -> String {
+    let (element, delimiter, keyed) = match values {
+        Values::Collection {
+            element,
+            delimiter,
+            keyed,
+        } => (element.as_ref(), delimiter.as_deref(), *keyed),
+        values => (values, None, false),
     };
-    let (kind, choices) = match element.as_ref() {
+    let (kind, choices) = match element {
         Values::Files => ("files", String::new()),
         Values::Choices(choices) => (
             "choices",
@@ -819,11 +997,20 @@ fn fish_collection_action(values: &Values, function: &str) -> String {
         ),
         _ => ("text", String::new()),
     };
-    fish_quote(&format!(
-        "({function}_collection {} {} {kind}{choices})",
-        fish_quote(delimiter.as_deref().unwrap_or("")),
-        u8::from(*keyed)
-    ))
+    format!(
+        "{function}_collection {} {} {kind}{choices}",
+        fish_quote(delimiter.unwrap_or("")),
+        u8::from(keyed)
+    )
+}
+/// Ask the program, and complete the static values when it does not answer.
+fn fish_dynamic_action(fixed: &Values, function: &str) -> String {
+    let fallback = match fixed {
+        Values::Text | Values::Dynamic(_) => String::new(),
+        Values::Collection { element, .. } if **element == Values::Text => String::new(),
+        values => format!("; or {}", fish_collection_call(values, function)),
+    };
+    fish_quote(&format!("({function}_dynamic{fallback})"))
 }
 
 fn fish(
@@ -834,9 +1021,29 @@ fn fish(
     options: ParseOptions,
 ) -> String {
     let mut script = format!(
-        "function {function}_state\n  set -l tokens (commandline -opc)\n  set -e tokens[1]\n  set -l path ''\n  set -l skip 0\n  set -l pending ''\n  set -l pos 0\n  set -l literal 0\n  for token in $tokens\n    if test $skip -eq 1\n      set skip 0\n      set pending ''\n      continue\n    end\n    if test $literal -eq 1\n      set pos (math $pos + 1)\n      continue\n    end\n    if test \"$token\" = --\n      set literal 1\n      continue\n    end\n    set -l short ({function}_short \"$path\" \"$token\")\n    if test (count $short) -eq 4\n      if test -z \"$short[2]\"; and test \"$short[4]\" = 1\n        set skip 1\n        set pending \"$short[1]\"\n      end\n      continue\n    end\n    switch \"$path:$token\"\n"
+        "function {function}_state\n  set -l tokens (commandline -opc)\n  set -e tokens[1]\n  set -l path ''\n  set -l skip 0\n  set -l pending ''\n  set -l pos 0\n  set -l literal 0\n  set -l many ''\n  set -l truth 0\n  for token in $tokens\n    if test $skip -eq 1\n      set skip 0\n      set pending ''\n      continue\n    end\n    if test $literal -eq 1\n      set pos (math $pos + 1)\n      continue\n    end\n    if test \"$token\" = --\n      set literal 1\n      set many ''\n      continue\n    end\n    if test $truth -eq 1\n      set truth 0\n      if contains -- \"$token\" true false 1 0\n        continue\n      end\n    end\n    if test -n \"$many\"\n      if not string match -qr -- '^-.+' \"$token\"\n        continue\n      end\n      set many ''\n    end\n    set -l short ({function}_short \"$path\" \"$token\")\n    if test (count $short) -eq 4\n      if test -z \"$short[2]\"; and test \"$short[4]\" = 1\n        set skip 1\n        set pending \"$short[1]\"\n      end\n      continue\n    end\n    switch \"$path:$token\"\n"
     );
     for node in nodes {
+        for form in node.variadic_forms(options) {
+            let _ = writeln!(
+                script,
+                "      case {}\n        set skip 1\n        set pending $token\n        set many $token\n        continue\n      case {}\n        set many (string replace -r '=.*$' '' -- $token)\n        continue",
+                fish_quote(&node.keyed(&form)),
+                fish_quote(&node.keyed(&format!("{form}=*")))
+            );
+        }
+        let truthy = node
+            .boolean_forms(options)
+            .iter()
+            .map(|form| fish_quote(&node.keyed(form)))
+            .collect::<Vec<_>>();
+        if !truthy.is_empty() {
+            let _ = writeln!(
+                script,
+                "      case {}\n        set truth 1\n        continue",
+                truthy.join(" ")
+            );
+        }
         let required = node
             .required_forms(globals, options)
             .iter()
@@ -860,7 +1067,7 @@ fn fish(
     }
     let _ = write!(
         script,
-        "      case '*'\n        if not string match -qr -- '^-.+' $token\n          set pos (math $pos + 1)\n        end\n    end\n  end\n  printf '%s\\n' $pos $literal $path \"$pending\"\nend\nfunction {function}_in\n  set -l state ({function}_state)\n  set -l expected (string join ' ' -- $argv)\n  test \"$state[3]\" = \"$expected\"\nend\nfunction {function}\n  set -l state ({function}_state)\n  set -l expected (string join ' ' -- $argv)\n  test \"$state[2]\" = 0; and test \"$state[3]\" = \"$expected\"\nend\nfunction {function}_arg --argument-names index rest\n  set -l state ({function}_state)\n  test -z \"$state[4]\"; or return 1\n  set -l path $argv\n  set -e path[1..2]\n  set -l expected (string join ' ' -- $path)\n  test \"$state[3]\" = \"$expected\"; or return 1\n  if test \"$rest\" = 1\n    test $state[1] -ge $index\n  else\n    test $state[1] -eq $index\n  end\nend\n"
+        "      case '*'\n        if not string match -qr -- '^-.+' $token\n          set pos (math $pos + 1)\n        end\n    end\n  end\n  printf '%s\\n' $pos $literal $path \"$pending\" \"$many\"\nend\nfunction {function}_many --argument-names flag\n  set -l state ({function}_state)\n  test \"$state[2]\" = 0; and test -z \"$state[4]\"; and test \"$state[5]\" = \"$flag\"; or return 1\n  set -l expected (string join ' ' -- $argv[2..])\n  test \"$state[3]\" = \"$expected\"; or return 1\n  not string match -qr -- '^-.+' (commandline -ct)\nend\nfunction {function}_in\n  set -l state ({function}_state)\n  set -l expected (string join ' ' -- $argv)\n  test \"$state[3]\" = \"$expected\"\nend\nfunction {function}\n  set -l state ({function}_state)\n  set -l expected (string join ' ' -- $argv)\n  test \"$state[2]\" = 0; and test \"$state[3]\" = \"$expected\"\nend\nfunction {function}_arg --argument-names index rest\n  set -l state ({function}_state)\n  test -z \"$state[4]\"; and test -z \"$state[5]\"; or return 1\n  set -l path $argv\n  set -e path[1..2]\n  set -l expected (string join ' ' -- $path)\n  test \"$state[3]\" = \"$expected\"; or return 1\n  if test \"$rest\" = 1\n    test $state[1] -ge $index\n  else\n    test $state[1] -eq $index\n  end\nend\n"
     );
     let program_name = quote(&program.name);
     for node in nodes {
@@ -888,14 +1095,24 @@ fn fish(
         let lookup = node.lookup(options);
         for flag in node.visible_flags() {
             let negated = flag.negated_name.as_deref().map(fujo_core::parse::spelling);
+            // A constraint may rule the flag out, which only the program knows.
+            let allowed = quote(&format!(
+                "{function}{suffix}; and {function}_allowed {}",
+                quote(&flag.name)
+            ));
             for form in node.forms(&lookup, flag) {
                 let long = form.starts_with("--");
+                let condition = if node.guarded && Some(&form) != negated.as_ref() {
+                    &allowed
+                } else {
+                    &condition
+                };
                 let _ = write!(
                     script,
                     "complete -c {program_name} -n {condition} {} {} -d {}",
                     if long { "-l" } else { "-s" },
                     quote(form.trim_start_matches('-')),
-                    fish_quote(&flag.description)
+                    fish_quote(&plain(&flag.description))
                 );
                 if flag.expects_value() && Some(&form) != negated.as_ref() {
                     script.push_str(&fish_values(&Values::of(flag), function, flag.value_arity));
@@ -941,6 +1158,28 @@ fn fish(
                 fish_values(&values, function, arity)
             );
         }
+        // The words after the first value of a variadic flag are its values too.
+        for form in node.variadic_forms(options) {
+            let Some((flag, _)) = lookup.get(form.trim_start_matches('-')) else {
+                continue;
+            };
+            let action = match Values::of(flag) {
+                // The helper keeps the elements already written in the word.
+                Values::Collection { element, .. } if *element == Values::Text => continue,
+                values @ Values::Collection { .. } => {
+                    format!("-f -a {}", fish_collection_action(&values, function))
+                }
+                Values::Dynamic(fixed) => {
+                    format!("-f -a {}", fish_dynamic_action(&fixed, function))
+                }
+                _ => continue,
+            };
+            let _ = writeln!(
+                script,
+                "complete -c {program_name} -n {} {action}",
+                fish_quote(&format!("{function}_many {}{suffix}", fish_quote(&form)))
+            );
+        }
         for positional in node.positionals() {
             let action = match &positional.values {
                 Values::Collection { .. } => format!(
@@ -948,6 +1187,9 @@ fn fish(
                     fish_collection_action(&positional.values, function)
                 ),
                 Values::Text => continue,
+                Values::Dynamic(fixed) => {
+                    format!("-f -a {}", fish_dynamic_action(fixed, function))
+                }
                 Values::Files => "-F".to_owned(),
                 Values::Choices(choices) => format!("-f -a {}", fish_words(choices)),
             };
@@ -990,6 +1232,12 @@ fn fish(
     );
     script.push_str(&fish_short(nodes, globals, function, options));
     script.push_str(&fish_collection(function));
+    if program.has_dynamic_completion() {
+        let _ = write!(
+            script,
+            "function {function}_dynamic\n  set -l words (commandline -opc)\n  set -e words[1]\n  set -l current (commandline -ct)\n  command {program_name} __complete --value-only -- $words \"$current\" 2>/dev/null\nend\nfunction {function}_allowed --argument-names flag\n  set -l words (commandline -opc)\n  set -e words[1]\n  set -l line (string join \\n -- $words)\n  if not set -q __{function}_line; or test \"$__{function}_line\" != \"$line\"\n    set -g __{function}_line \"$line\"\n    set -g __{function}_blocked (command {program_name} __complete --blocked-flags -- $words 2>/dev/null)\n  end\n  not contains -- \"$flag\" $__{function}_blocked\nend\n"
+        );
+    }
     script
 }
 fn fish_values(values: &Values, function: &str, arity: ValueArity) -> String {
@@ -1004,6 +1252,9 @@ fn fish_values(values: &Values, function: &str, arity: ValueArity) -> String {
             fish_collection_action(values, function)
         ),
         Values::Text => exclusive.into(),
+        Values::Dynamic(fixed) => {
+            format!("{exclusive} -a {}", fish_dynamic_action(fixed, function))
+        }
         Values::Files => if arity == ValueArity::Optional {
             " -F"
         } else {
@@ -1045,7 +1296,7 @@ fn ps_short(nodes: &[Node], globals: &[GlobalFlag], options: ParseOptions) -> St
 }
 
 fn ps_values(values: &Values) -> String {
-    match values {
+    match values.fallback() {
         Values::Collection {
             element,
             delimiter,
@@ -1070,7 +1321,7 @@ fn ps_values(values: &Values) -> String {
             ps_words(choices)
         ),
         Values::Files => "& $completeFiles $valueCur $prefix; return".into(),
-        Values::Text => "& $noResults $wordToComplete; return".into(),
+        Values::Text | Values::Dynamic(_) => "& $noResults $wordToComplete; return".into(),
     }
 }
 
@@ -1105,7 +1356,7 @@ fn powershell(
     }} else {{ & $noResults ($prefix + $text) }}
   }}
 {short}
-  $path = ''; $previous = ''; $pending = ''; $skip = $false; $pos = 0; $literal = $false
+  $path = ''; $previous = ''; $pending = ''; $skip = $false; $pos = 0; $literal = $false; $many = ''; $truth = $false
   $tokens = [System.Collections.Generic.List[string]]::new()
   $end = -1
   foreach ($element in ($commandAst.CommandElements | Select-Object -Skip 1 | Where-Object {{ $_.Extent.EndOffset -lt $cursorPosition }})) {{
@@ -1116,7 +1367,9 @@ fn powershell(
   foreach ($token in $tokens) {{
     if ($skip) {{ $skip = $false; $pending = ''; $previous = $token; continue }}
     if ($literal) {{ $pos++; $previous = $token; continue }}
-    if ($token -eq '--') {{ $literal = $true; $previous = $token; continue }}
+    if ($token -eq '--') {{ $literal = $true; $many = ''; $previous = $token; continue }}
+    if ($truth) {{ $truth = $false; if ($token -cin @('true', 'false', '1', '0')) {{ $previous = $token; continue }} }}
+    if ($many) {{ if ($token -notlike '-?*') {{ $previous = $token; continue }}; $many = '' }}
     $parsedShort = & $short $token $path
     if ($parsedShort) {{
       if (-not $parsedShort.Tail -and $parsedShort.Required) {{ $skip = $true; $pending = $parsedShort.Flag }}
@@ -1128,6 +1381,28 @@ fn powershell(
         short = ps_short(nodes, globals, options)
     );
     for node in nodes {
+        // Every matching clause of a PowerShell switch runs, so these add to
+        // the clause that marks the first value as taken.
+        for form in node.variadic_forms(options) {
+            let _ = writeln!(
+                script,
+                "      {} {{ $many = $token }}\n      {{ $_ -clike {} }} {{ $many = $token.Substring(0, $token.IndexOf('=')) }}",
+                ps_quote(&node.keyed(&form)),
+                ps_quote(&node.keyed(&format!("{form}=*")))
+            );
+        }
+        let truthy = node
+            .boolean_forms(options)
+            .iter()
+            .map(|form| node.keyed(form))
+            .collect::<Vec<_>>();
+        if !truthy.is_empty() {
+            let _ = writeln!(
+                script,
+                "      {{ $_ -cin @({}) }} {{ $truth = $true }}",
+                ps_words(&truthy)
+            );
+        }
         let required = node
             .required_forms(globals, options)
             .iter()
@@ -1149,7 +1424,18 @@ fn powershell(
             );
         }
     }
-    script.push_str("      default { if ($token -notlike '-?*') { $pos++ } }\n    }\n    $previous = $token\n  }\n  $valueFlag = $pending; $valueCur = $wordToComplete; $prefix = ''\n  if ($wordToComplete.StartsWith('--') -and $wordToComplete.Contains('=')) { $index = $wordToComplete.IndexOf('='); $valueFlag = $wordToComplete.Substring(0, $index); $valueCur = $wordToComplete.Substring($index+1); $prefix = $valueFlag + '=' }\n  $parsedShort = & $short $wordToComplete $path\n  if ($parsedShort -and $parsedShort.Tail) { $valueFlag = $parsedShort.Flag; $valueCur = $parsedShort.Tail; $prefix = $parsedShort.Prefix }\n  if (-not $literal) {\n    switch -CaseSensitive (\"${path}:$valueFlag\") {\n");
+    script.push_str("      default { if ($token -notlike '-?*') { $pos++ } }\n    }\n    $previous = $token\n  }\n");
+    if program.has_dynamic_completion() {
+        // Exit code 0 makes the program's answer final, even when it is empty.
+        // The closure holds its own `$Error`, so a failed call is taken off
+        // the session's list.
+        let _ = write!(
+            script,
+            "  $unquote = {{\n    param($text)\n    if ($text.Length -ge 2 -and $text[0] -eq \"'\" -and $text[-1] -eq \"'\") {{ return $text.Substring(1, $text.Length - 2).Replace(\"''\", \"'\") }}\n    if ($text.Length -ge 2 -and $text[0] -eq '\"' -and $text[-1] -eq '\"') {{ return $text.Substring(1, $text.Length - 2).Replace('`\"', '\"').Replace('\"\"', '\"') }}\n    $text\n  }}\n  $dynamicArgs = [System.Collections.Generic.List[string]]::new()\n  $dynamicArgs.Add('__complete'); $dynamicArgs.Add('--')\n  foreach ($token in $tokens) {{ $dynamicArgs.Add((& $unquote $token)) }}\n  $dynamicArgs.Add((& $unquote $wordToComplete))\n  $dynamic = @(); $answered = $false; $lastExit = $global:LASTEXITCODE\n  try {{ $dynamic = @(& {} @dynamicArgs 2>$null); $answered = $LASTEXITCODE -eq 0 }} catch {{ $global:Error.RemoveAt(0) }} finally {{ $global:LASTEXITCODE = $lastExit }}\n  if ($answered) {{\n    $dynamic = @($dynamic | Where-Object {{ $_ }})\n    if ($dynamic.Count) {{\n      foreach ($candidate in $dynamic) {{\n        $text = if ($candidate -match '[\\s''\"`$(){{}};&|<>@#]') {{ \"'\" + $candidate.Replace(\"'\", \"''\") + \"'\" }} else {{ $candidate }}\n        [System.Management.Automation.CompletionResult]::new($text, $candidate, 'ParameterValue', $candidate)\n      }}\n    }} else {{ & $noResults $wordToComplete }}\n    return\n  }}\n",
+            ps_quote(&program.name)
+        );
+    }
+    script.push_str("  $valueFlag = $pending; $valueCur = $wordToComplete; $prefix = ''\n  if (-not $valueFlag -and $many -and $wordToComplete -notlike '-?*') { $valueFlag = $many }\n  if ($wordToComplete.StartsWith('--') -and $wordToComplete.Contains('=')) { $index = $wordToComplete.IndexOf('='); $valueFlag = $wordToComplete.Substring(0, $index); $valueCur = $wordToComplete.Substring($index+1); $prefix = $valueFlag + '=' }\n  $parsedShort = & $short $wordToComplete $path\n  if ($parsedShort -and $parsedShort.Tail) { $valueFlag = $parsedShort.Flag; $valueCur = $parsedShort.Tail; $prefix = $parsedShort.Prefix }\n  if (-not $literal) {\n    switch -CaseSensitive (\"${path}:$valueFlag\") {\n");
     for node in nodes {
         for (values, forms) in grouped_forms(node.value_forms(globals, options)) {
             let action = ps_values(&values);
@@ -1167,12 +1453,12 @@ fn powershell(
     script.push_str("      default {}\n    }\n  }\n  $extra = @(); $files = $false\n  if ($literal -or -not $wordToComplete.StartsWith('-')) {\n");
     for node in nodes {
         for positional in node.positionals() {
-            let action = match &positional.values {
+            let action = match positional.values.fallback() {
                 Values::Collection { .. } => format!(
                     "$valueCur = $wordToComplete; $prefix = ''; {}",
                     ps_values(&positional.values)
                 ),
-                Values::Text => continue,
+                Values::Text | Values::Dynamic(_) => continue,
                 Values::Files => "$files = $true".to_owned(),
                 Values::Choices(choices) => format!("$extra += @({})", ps_words(choices)),
             };
@@ -1212,6 +1498,11 @@ fn powershell(
             ps_words(&node.candidates(globals, options))
         );
     }
-    script.push_str("    }\n  }\n  $candidates += $extra\n  $matches = @($candidates | Where-Object { $_.StartsWith($wordToComplete, [StringComparison]::OrdinalIgnoreCase) })\n  if ($matches.Count) {\n    $matches | ForEach-Object { if ($metadata.ContainsKey($_)) { $info = $metadata[$_]; [System.Management.Automation.CompletionResult]::new($_, $_, $info[1], $info[0]) } else { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) } }\n  } else { & $noResults $wordToComplete }\n  }.GetNewClosure())\n}\n");
+    script.push_str("    }\n  }\n");
+    if program.has_dynamic_completion() {
+        // A declined request lists the spellings of flags a constraint rules out.
+        script.push_str("  if (-not $answered -and $dynamic.Count) { $candidates = @($candidates | Where-Object { $dynamic -cnotcontains $_ }) }\n");
+    }
+    script.push_str("  $candidates += $extra\n  $matches = @($candidates | Where-Object { $_.StartsWith($wordToComplete, [StringComparison]::OrdinalIgnoreCase) })\n  if ($matches.Count) {\n    $matches | ForEach-Object { if ($metadata.ContainsKey($_)) { $info = $metadata[$_]; [System.Management.Automation.CompletionResult]::new($_, $_, $info[1], $info[0]) } else { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) } }\n  } else { & $noResults $wordToComplete }\n  }.GetNewClosure())\n}\n");
     script
 }
