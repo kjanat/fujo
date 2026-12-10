@@ -3361,3 +3361,30 @@ fn an_input_prompt_fails_after_ten_rejected_answers() {
     let result = run_with(3);
     assert_eq!(result.resolved.unwrap().get(&region).unwrap(), "eu");
 }
+
+#[test]
+fn root_help_lists_the_commands_beside_a_default_command() {
+    let app = Cli::new("app")
+        .default(Command::new("app").describe("Do it").action(|_| Ok(())))
+        .command(Command::new("sub").describe("A sub").action(|_| Ok(())))
+        .command(
+            Command::new("secret")
+                .describe("Not listed")
+                .hidden()
+                .action(|_| Ok(())),
+        );
+    let help = app.execute(["--help"], RunOptions::default()).stdout;
+    assert!(
+        help.contains("Usage: app\n       app <command> [options]"),
+        "{help}"
+    );
+    assert!(help.contains("Commands:\n  sub  A sub\n"), "{help}");
+    assert!(!help.contains("secret"), "{help}");
+    // A command's own help never lists its siblings.
+    let own = app.execute(["sub", "--help"], RunOptions::default()).stdout;
+    assert!(!own.contains("Commands:"), "{own}");
+    // A default command alone has no command list.
+    let alone = Cli::new("app").default(Command::new("app").action(|_| Ok(())));
+    let help = alone.execute(["--help"], RunOptions::default()).stdout;
+    assert!(!help.contains("Commands:"), "{help}");
+}

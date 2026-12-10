@@ -467,6 +467,30 @@ pub fn command_help(
             ""
         }
     );
+    // The default command is the CLI's root surface, so root help lists the
+    // named commands beside it.
+    let siblings = program.filter(|program| program.name == bin);
+    if let Some(program) = siblings
+        && (program.commands.iter().any(|c| !c.hidden) || program.completions)
+    {
+        let _ = writeln!(text, "       {bin} <command> [options]");
+        entries(
+            &mut text,
+            "Commands",
+            program
+                .commands
+                .iter()
+                .filter(|c| !c.hidden)
+                .map(|c| Row::new(&c.name, &c.description))
+                .chain(
+                    program
+                        .completions
+                        .then(|| Row::new("completions <shell>", "Generate shell completions")),
+                )
+                .collect(),
+            options.width,
+        );
+    }
     let visible: Vec<_> = positionals.into_iter().filter(|a| !a.hidden).collect();
     for (group, members) in groups(&visible, &command.args, program, options) {
         entries(
