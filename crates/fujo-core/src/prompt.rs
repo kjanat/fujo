@@ -21,6 +21,7 @@ impl Choice {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum PromptKind {
     Input,
     /// Hidden text. Whitespace is preserved and no default applies.

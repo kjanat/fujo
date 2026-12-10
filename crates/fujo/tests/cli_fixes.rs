@@ -116,9 +116,10 @@ fn json_layout_follows_the_stdout_terminal() {
         ctx.out.json(&fujo::json!({"name": "a", "n": 1}))?;
         ctx.out.json(&fujo::json!({"name": "b", "n": 2}))
     }));
-    let plain = || RunOptions {
-        color: Some(false),
-        ..Default::default()
+    let plain = || {
+        let mut v = RunOptions::default();
+        v.color = Some(false);
+        v
     };
     let lines = "{\"n\":1,\"name\":\"a\"}\n{\"n\":2,\"name\":\"b\"}\n";
     let indented = "{\n  \"n\": 1,\n  \"name\": \"a\"\n}\n{\n  \"n\": 2,\n  \"name\": \"b\"\n}\n";

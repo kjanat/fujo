@@ -35,9 +35,10 @@ pub fn app() -> Cli {
             .sensitive()
             .env("SETTINGS_TOKEN")
             .config("auth.token")
-            .stdin_with(StdinBinding {
-                when: StdinWhen::Dash,
-                ..Default::default()
+            .stdin_with({
+                let mut v = StdinBinding::default();
+                v.when = StdinWhen::Dash;
+                v
             });
         let features = flag::array("feature", value::enumeration(["cache", "metrics", "trace"]))
             .separator(',')

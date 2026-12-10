@@ -29,6 +29,7 @@ pub struct TerminalSize {
     pub rows: u16,
 }
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct OutputOptions {
     pub json: bool,
     /// Whether output goes to a terminal. Activities, which draw on stderr,

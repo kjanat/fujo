@@ -52,6 +52,7 @@ pub enum StdinConsume {
     Broadcast,
 }
 #[derive(Debug, Clone, Copy, Serialize)]
+#[non_exhaustive]
 pub struct StdinBinding {
     pub when: StdinWhen,
     pub consume: StdinConsume,

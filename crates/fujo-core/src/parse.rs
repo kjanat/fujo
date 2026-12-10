@@ -166,6 +166,7 @@ impl ParseContext {
     }
 }
 #[derive(Debug, Clone, Default, Serialize)]
+#[non_exhaustive]
 pub struct Parsed {
     pub flag_occurrences: BTreeMap<String, Vec<Occurrence>>,
     pub arg_occurrences: BTreeMap<String, Vec<Occurrence>>,

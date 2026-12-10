@@ -39,6 +39,7 @@ pub enum Stage {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Provenance {
     pub stage: Stage,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,6 +106,7 @@ pub struct SkippedCheck {
     pub reason: SkipReason,
 }
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct ResolveOptions {
     pub env: BTreeMap<String, String>,
     /// Namespace prepended to relative environment variable names.

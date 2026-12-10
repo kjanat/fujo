@@ -233,19 +233,7 @@ impl std::fmt::Debug for Command {
 }
 pub fn command(name: &str) -> Command {
     Command {
-        schema: CommandSchema {
-            name: name.into(),
-            description: String::new(),
-            aliases: vec![],
-            hidden: false,
-            flags: vec![],
-            args: vec![],
-            commands: vec![],
-            examples: vec![],
-            details: None,
-            constraints: vec![],
-            help_topics: vec![],
-        },
+        schema: CommandSchema::new(name),
         children: vec![],
         steps: vec![],
         stages: vec![],

@@ -220,9 +220,10 @@ fn dropping_a_suspended_execution_drops_state_and_activity_handles() {
     use std::task::Context as TaskContext;
     use std::task::Poll;
     use std::task::Waker;
-    let output = Output::capture(OutputOptions {
-        tty: true,
-        ..Default::default()
+    let output = Output::capture({
+        let mut v = OutputOptions::default();
+        v.tty = true;
+        v
     });
     let dropped = Arc::new(AtomicUsize::new(0));
     let count = dropped.clone();
@@ -236,10 +237,11 @@ fn dropping_a_suspended_execution_drops_state_and_activity_handles() {
                 Ok(())
             }),
     );
-    let options = RunOptions {
-        output: output.options().clone(),
-        channel: Some(output.clone()),
-        ..Default::default()
+    let options = {
+        let mut v = RunOptions::default();
+        v.output = output.options().clone();
+        v.channel = Some(output.clone());
+        v
     };
     let mut future = Box::pin(app.execute_async(Vec::<String>::new(), options));
     assert!(matches!(
@@ -305,13 +307,14 @@ fn async_writer_failure_reaches_the_run_result() {
         ctx.out.log("data");
         Ok(())
     }));
-    let options = RunOptions {
-        channel: Some(Output::with_writers(
+    let options = {
+        let mut v = RunOptions::default();
+        v.channel = Some(Output::with_writers(
             Broken,
             std::io::sink(),
             OutputOptions::default(),
-        )),
-        ..Default::default()
+        ));
+        v
     };
     let result = support::run(app.execute_async(Vec::<String>::new(), options));
     assert_eq!(result.error.unwrap().code, "IO_ERROR");

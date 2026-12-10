@@ -18,6 +18,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct RunOptions {
     pub resolve: ResolveOptions,
     pub output: OutputOptions,

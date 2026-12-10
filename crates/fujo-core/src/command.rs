@@ -126,6 +126,7 @@ pub struct GlobalFlag<'a> {
     pub description: &'static str,
 }
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct ProgramSchema {
     pub name: String,
     pub version: Option<String>,
@@ -463,6 +464,7 @@ pub struct HelpTopic {
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct CommandSchema {
     pub name: String,
     pub description: String,

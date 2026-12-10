@@ -95,12 +95,12 @@ fn into_result_moves_the_error_out() {
 fn run_options_debug_lists_the_printable_fields() {
     let text = format!("{:?}", RunOptions::default());
     assert!(
-        text.starts_with("RunOptions { output: OutputOptions"),
+        text.starts_with("{ let mut v = ; v.output = OutputOptions"),
         "{text}"
     );
     assert!(text.contains("parse: ParseOptions"), "{text}");
     assert!(text.contains("help: HelpOptions"), "{text}");
-    assert!(text.ends_with("channel: None, .. }"), "{text}");
+    assert!(text.ends_with("channel: None; v }"), "{text}");
 }
 
 #[test]
@@ -348,9 +348,10 @@ fn a_json_table_stays_one_compact_line_on_a_terminal() {
             .table(&rows, &[Column::new("name", "Name")], TableFormat::Json)?;
         ctx.out.json(&fujo::json!({"name": "a"}))
     }));
-    let options = RunOptions {
-        color: Some(false),
-        ..Default::default()
+    let options = {
+        let mut v = RunOptions::default();
+        v.color = Some(false);
+        v
     };
     let result = app.run_with(Vec::<String>::new(), options, &Host { stdout_tty: true });
     // Only `Output::json` indents for a terminal. The table format writes

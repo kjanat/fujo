@@ -58,6 +58,7 @@ pub fn config_directories(
     dirs
 }
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct ConfigSettings {
     pub name: String,
     pub paths: Option<Vec<PathBuf>>,

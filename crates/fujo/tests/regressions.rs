@@ -453,18 +453,21 @@ fn help_ordering_supports_declaration_order_and_custom_comparators() {
     );
     let alphabetical = app.execute(["--help"], RunOptions::default()).stdout;
     assert!(alphabetical.find("--apple").unwrap() < alphabetical.find("--zebra").unwrap());
-    let options = RunOptions {
-        help: HelpOptions {
-            flag_order: FlagOrder::Declaration,
-            ..Default::default()
-        },
-        ..Default::default()
+    let options = {
+        let mut v = RunOptions::default();
+        v.help = {
+            let mut v = HelpOptions::default();
+            v.flag_order = FlagOrder::Declaration;
+            v
+        };
+        v
     };
     let declaration = app.execute(["--help"], options).stdout;
     assert!(declaration.find("--zebra").unwrap() < declaration.find("--apple").unwrap());
-    let options = RunOptions {
-        help: HelpOptions::default().sort_flags(|a, b| b.cmp(a)),
-        ..Default::default()
+    let options = {
+        let mut v = RunOptions::default();
+        v.help = HelpOptions::default().sort_flags(|a, b| b.cmp(a));
+        v
     };
     let reversed = app.execute(["--help"], options).stdout;
     assert!(reversed.find("--zebra").unwrap() < reversed.find("--apple").unwrap());
