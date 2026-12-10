@@ -8,7 +8,7 @@ suggestion, and optional JSON details.
 
 ```toml
 [dependencies]
-fujo-error = "0.4.1"
+fujo-error = "0.4.2"
 ```
 
 This crate requires Rust 1.99 or newer. It has no Cargo feature flags.

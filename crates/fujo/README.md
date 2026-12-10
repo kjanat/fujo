@@ -7,7 +7,7 @@ their resolved values in a command handler.
 
 ```toml
 [dependencies]
-fujo = "0.4.1"
+fujo = "0.4.2"
 ```
 
 Fujo requires Rust 1.99 or newer.
