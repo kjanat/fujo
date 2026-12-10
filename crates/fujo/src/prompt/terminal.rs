@@ -98,6 +98,8 @@ impl PromptEngine for TerminalPrompter {
                 .map(|s| choice(s.trim()))
                 .collect::<Result<Vec<_>>>()
                 .map(|v| Some(json!(v))),
+            // A kind added later reads as text until this engine learns it.
+            _ => Ok(Some(json!(answer))),
         }
     }
     fn retry(&self, error: &CliError) -> bool {

@@ -136,21 +136,10 @@ impl std::fmt::Debug for Cli {
 }
 pub fn cli(name: &str) -> Cli {
     Cli {
-        schema: ProgramSchema {
-            name: name.into(),
-            version: None,
-            completion_version: None,
-            description: String::new(),
-            commands: vec![],
-            default: None,
-            builtins: Builtins::default(),
-            completions: false,
-            config: false,
-            flags: vec![],
-            version_alias: None,
-            no_config_flag: false,
-            env_prefix: None,
-            group_order: vec![],
+        schema: {
+            let mut schema = ProgramSchema::new(name);
+            schema.builtins = Builtins::default();
+            schema
         },
         commands: vec![],
         default: None,
@@ -370,19 +359,9 @@ impl Cli {
             }
             Ok(())
         }
-        let root = CommandSchema {
-            name: self.schema.name.clone(),
-            description: self.schema.description.clone(),
-            aliases: vec![],
-            hidden: false,
-            flags: self.schema.flags.clone(),
-            args: vec![],
-            commands: vec![],
-            examples: vec![],
-            details: None,
-            constraints: vec![],
-            help_topics: vec![],
-        };
+        let mut root = CommandSchema::new(self.schema.name.clone());
+        root.description = self.schema.description.clone();
+        root.flags = self.schema.flags.clone();
         check(&root, &reserved)?;
         // CLI-wide flags are inherited at every depth, including during validation.
         let globals: Vec<_> = self

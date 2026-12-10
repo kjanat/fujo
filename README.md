@@ -105,7 +105,7 @@ cargo add fujo
 
 ```toml
 [dependencies]
-fujo = "0.3.0"
+fujo = "0.4.0"
 ```
 
 Fujo requires Rust 1.99 or newer. `rust-toolchain.toml` pins the development
@@ -929,16 +929,16 @@ let app = Cli::new("demo").default(
         Ok(())
     }),
 );
-let result = app.execute(Vec::<String>::new(), RunOptions {
-    resolve: ResolveOptions {
-        env: BTreeMap::from([("NAME".into(), "Ada".into())]),
-        ..Default::default()
-    },
-    ..Default::default()
-});
+let mut options = RunOptions::default();
+options.resolve.env = BTreeMap::from([("NAME".into(), "Ada".into())]);
+let result = app.execute(Vec::<String>::new(), options);
 assert!(result.success());
 assert_eq!(result.stdout, "Ada\n");
 ```
+
+`RunOptions`, `ResolveOptions`, `OutputOptions`, `HelpOptions`, and `StdinBinding`
+are `#[non_exhaustive]`. Start from `Default::default()` and assign fields, so a
+new field never breaks your code.
 
 Inject `TestPrompter`, `FileSystem`, or a complete `Runtime` for other tests.
 `testkit::run_cli(&app, ...)` keeps the application's configuration.
@@ -1034,7 +1034,7 @@ prompt implementation:
 
 ```toml
 [dependencies]
-fujo = { version = "0.3.0", default-features = false }
+fujo = { version = "0.4.0", default-features = false }
 ```
 
 Add `features = ["url", "chrono"]` to enable those integrations. Cargo combines

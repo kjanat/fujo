@@ -216,9 +216,10 @@ impl Cli {
             }),
             // Before a command is named, the words can hold only CLI-wide flags.
             None if self.schema().default.is_none() => Some(Reached {
-                schema: CommandSchema {
-                    flags: self.schema().flags.clone(),
-                    ..CommandSchema::new(self.schema().name.clone())
+                schema: {
+                    let mut schema = CommandSchema::new(self.schema().name.clone());
+                    schema.flags = self.schema().flags.clone();
+                    schema
                 },
                 tokens: text(&args.tokens),
                 route: vec![],

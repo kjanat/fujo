@@ -58,9 +58,10 @@ fn schema(name: &str) -> fujo::Command {
                 .default("default".into()),
         ),
         "list" => command("list").flag(flag::array("tag", value::string()).stdin().env("TAGS")),
-        "trim" => command("trim").arg(arg::string("path").stdin_with(StdinBinding {
-            trim: true,
-            ..Default::default()
+        "trim" => command("trim").arg(arg::string("path").stdin_with({
+            let mut v = StdinBinding::default();
+            v.trim = true;
+            v
         })),
         "arraysjson" => command("arraysjson").flag(
             flag::array("value", value::number())
@@ -184,19 +185,20 @@ fn matches_typescript_resolution_and_error_contracts() {
             .iter()
             .map(|v| v.as_str().unwrap().to_owned())
             .collect();
-        let options = ResolveOptions {
-            env: case["options"]["env"]
+        let options = {
+            let mut v = ResolveOptions::default();
+            v.env = case["options"]["env"]
                 .as_object()
                 .map(|env| {
                     env.iter()
                         .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
                         .collect()
                 })
-                .unwrap_or_default(),
-            config: case["options"]["config"].clone(),
-            stdin: case["options"]["stdinData"].as_str().map(str::to_owned),
-            env_prefix: case["options"]["envPrefix"].as_str().map(str::to_owned),
-            ..Default::default()
+                .unwrap_or_default();
+            v.config = case["options"]["config"].clone();
+            v.stdin = case["options"]["stdinData"].as_str().map(str::to_owned);
+            v.env_prefix = case["options"]["envPrefix"].as_str().map(str::to_owned);
+            v
         };
         let result = parse(command.schema(), &argv, Default::default())
             .and_then(|parsed| resolve(command.schema(), &parsed, &options));

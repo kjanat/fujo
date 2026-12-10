@@ -29,6 +29,7 @@ pub enum FlagSpelling {
 }
 
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct HelpOptions {
     pub width: usize,
     pub case_parity: bool,
@@ -102,11 +103,15 @@ impl HelpOptions {
     /// ```
     /// use fujo::help::HelpOptions;
     /// use fujo::{Cli, Command, RunOptions};
-    /// let narrow = HelpOptions { width: 20, ..Default::default() };
+    /// let narrow = { let mut v = HelpOptions::default(); v.width = 20; v };
     /// let app = Cli::new("app")
     ///     .help(narrow)
     ///     .default(Command::new("app").describe("Print one line of text").action(|_| Ok(())));
-    /// let help = |help| app.execute(["--help"], RunOptions { help, ..Default::default() }).stdout;
+    /// let help = |help| {
+    ///     let mut options = RunOptions::default();
+    ///     options.help = help;
+    ///     app.execute(["--help"], options).stdout
+    /// };
     /// assert!(help(HelpOptions::default()).contains("Print one line of\ntext"));
     /// assert!(help(HelpOptions::default().width(80)).contains("Print one line of text"));
     /// ```

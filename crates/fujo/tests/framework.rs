@@ -190,17 +190,20 @@ fn incompatible_prompts_fail_before_consuming_an_answer() {
 }
 #[test]
 fn stdin_modes_and_provenance_preserve_the_source() {
-    let text = arg::string("text").stdin_with(StdinBinding {
-        when: StdinWhen::Missing,
-        ..Default::default()
+    let text = arg::string("text").stdin_with({
+        let mut v = StdinBinding::default();
+        v.when = StdinWhen::Missing;
+        v
     });
     let app = cli("app").default(command("app").arg(text.clone()).action(|_| Ok(())));
-    let options = RunOptions {
-        resolve: ResolveOptions {
-            stdin: Some("pipe\n".into()),
-            ..Default::default()
-        },
-        ..empty()
+    let options = {
+        let mut v = empty();
+        v.resolve = {
+            let mut v = ResolveOptions::default();
+            v.stdin = Some("pipe\n".into());
+            v
+        };
+        v
     };
     let result = app.execute(["-"], options.clone());
     assert_eq!(result.resolved.unwrap().get(&text).unwrap(), "-");
@@ -220,9 +223,10 @@ fn exclusive_stdin_consumers_are_rejected() {
 }
 #[test]
 fn broadcast_stdin_is_shared() {
-    let binding = StdinBinding {
-        consume: StdinConsume::Broadcast,
-        ..Default::default()
+    let binding = {
+        let mut v = StdinBinding::default();
+        v.consume = StdinConsume::Broadcast;
+        v
     };
     let a = flag::string("a").stdin_with(binding);
     let b = arg::string("b").stdin_with(binding);
@@ -232,16 +236,15 @@ fn broadcast_stdin_is_shared() {
             .arg(b.clone())
             .action(|_| Ok(())),
     );
-    let result = app.execute(
-        Vec::<String>::new(),
-        RunOptions {
-            resolve: ResolveOptions {
-                stdin: Some("shared".into()),
-                ..Default::default()
-            },
-            ..empty()
-        },
-    );
+    let result = app.execute(Vec::<String>::new(), {
+        let mut v = empty();
+        v.resolve = {
+            let mut v = ResolveOptions::default();
+            v.stdin = Some("shared".into());
+            v
+        };
+        v
+    });
     let values = result.resolved.unwrap();
     assert_eq!(values.get(&a).unwrap().unwrap(), "shared");
     assert_eq!(values.get(&b).unwrap(), "shared");
@@ -517,12 +520,14 @@ fn json_and_whitespace_split_policies_work() {
         .split_env(Split::Json)
         .env("TAGS");
     let app = cli("app").default(command("app").flag(tags.clone()).action(|_| Ok(())));
-    let options = RunOptions {
-        resolve: ResolveOptions {
-            env: BTreeMap::from([("TAGS".into(), "[\"a\",\"b\"]".into())]),
-            ..Default::default()
-        },
-        ..empty()
+    let options = {
+        let mut v = empty();
+        v.resolve = {
+            let mut v = ResolveOptions::default();
+            v.env = BTreeMap::from([("TAGS".into(), "[\"a\",\"b\"]".into())]);
+            v
+        };
+        v
     };
     assert_eq!(
         app.execute(Vec::<String>::new(), options)
@@ -597,12 +602,14 @@ fn path_checks_can_create_directories_and_preserve_missing_output_files() {
     let nested = dir.path().join("a/b");
     let path = flag::path("path").path_checks(PathChecks::directory().create());
     let app = cli("app").default(command("app").flag(path).action(|_| Ok(())));
-    let options = RunOptions {
-        resolve: ResolveOptions {
-            filesystem: Some(Arc::new(fujo::runtime::NativeRuntime)),
-            ..Default::default()
-        },
-        ..empty()
+    let options = {
+        let mut v = empty();
+        v.resolve = {
+            let mut v = ResolveOptions::default();
+            v.filesystem = Some(Arc::new(fujo::runtime::NativeRuntime));
+            v
+        };
+        v
     };
     assert!(
         app.execute([format!("--path={}", nested.display())], options.clone())
@@ -626,16 +633,15 @@ fn path_checks_can_create_directories_and_preserve_missing_output_files() {
 fn config_native_scalars_work_with_from_str_types() {
     let port = flag::parse::<u16>("port").config("server.port");
     let app = cli("app").default(command("app").flag(port.clone()).action(|_| Ok(())));
-    let result = app.execute(
-        Vec::<String>::new(),
-        RunOptions {
-            resolve: ResolveOptions {
-                config: json!({"server":{"port":8080}}),
-                ..Default::default()
-            },
-            ..empty()
-        },
-    );
+    let result = app.execute(Vec::<String>::new(), {
+        let mut v = empty();
+        v.resolve = {
+            let mut v = ResolveOptions::default();
+            v.config = json!({"server":{"port":8080}});
+            v
+        };
+        v
+    });
     assert_eq!(result.resolved.unwrap().get(&port).unwrap(), Some(8080));
 }
 #[test]
@@ -654,17 +660,16 @@ fn output_modes_can_be_injected_without_flags() {
         ctx.out.info("info");
         ctx.out.json(&json!({"ok":true}))
     }));
-    let result = app.execute(
-        Vec::<String>::new(),
-        RunOptions {
-            output: OutputOptions {
-                json: true,
-                verbosity: Verbosity::Quiet,
-                ..Default::default()
-            },
-            ..empty()
-        },
-    );
+    let result = app.execute(Vec::<String>::new(), {
+        let mut v = empty();
+        v.output = {
+            let mut v = OutputOptions::default();
+            v.json = true;
+            v.verbosity = Verbosity::Quiet;
+            v
+        };
+        v
+    });
     assert_eq!(result.stdout, "{\"ok\":true}\n");
     assert!(result.stderr.is_empty());
 }
@@ -745,13 +750,11 @@ fn injected_writers_obey_the_invocations_output_modes() {
         ctx.out.log("human");
         ctx.out.json(&json!({"ok":true}))
     }));
-    let result = app.execute(
-        ["--json"],
-        RunOptions {
-            channel: Some(channel),
-            ..empty()
-        },
-    );
+    let result = app.execute(["--json"], {
+        let mut v = empty();
+        v.channel = Some(channel);
+        v
+    });
     assert_eq!(result.stdout, "{\"ok\":true}\n");
     assert_eq!(result.stderr, "human\n");
 }

@@ -245,9 +245,10 @@ fn synthesized_negations_accept_either_spelling_of_the_name() {
     .unwrap();
     assert!(resolved.get(&other).unwrap());
     assert_eq!(resolved.sources.flags["dryRun"].stage, Stage::Default);
-    let options = RunOptions {
-        parse: ParseOptions { case_parity: false },
-        ..Default::default()
+    let options = {
+        let mut v = RunOptions::default();
+        v.parse = ParseOptions { case_parity: false };
+        v
     };
     let result = noop(Command::new("app").flag(flag::boolean("dryRun").negatable()))
         .execute(["--no-dryRun"], options);
@@ -899,9 +900,10 @@ Global options:
 
 #[test]
 fn help_orders_groups_and_shows_topics() {
-    let options = RunOptions {
-        help: HelpOptions::default().group_order(["Output", "Runners"]),
-        ..Default::default()
+    let options = {
+        let mut v = RunOptions::default();
+        v.help = HelpOptions::default().group_order(["Output", "Runners"]);
+        v
     };
     let help = noop(grouped()).execute(["--help"], options).stdout;
     let (output, runners) = (
@@ -975,9 +977,10 @@ fn help_spells_flags_and_shows_a_command_header() {
             .action(|_| Ok(())),
     );
     let help = |options: HelpOptions| {
-        let run = RunOptions {
-            help: options,
-            ..Default::default()
+        let run = {
+            let mut v = RunOptions::default();
+            v.help = options;
+            v
         };
         app.execute(["build", "--help"], run).stdout
     };
@@ -1229,9 +1232,10 @@ fn color_follows_the_option_then_the_environment_then_the_terminal() {
         ..Host::default()
     };
     assert_eq!(colored(RunOptions::default(), Some(&terminal)), "true\n");
-    let off = RunOptions {
-        color: Some(false),
-        ..Default::default()
+    let off = {
+        let mut v = RunOptions::default();
+        v.color = Some(false);
+        v
     };
     assert_eq!(colored(off, Some(&terminal)), "false\n");
     // The injected environment wins over the runtime's.
@@ -1833,15 +1837,17 @@ fn run_help_options_win_over_the_cli_defaults() {
         )
     };
     let help = |app: Cli, help: HelpOptions| {
-        let options = RunOptions {
-            help,
-            ..Default::default()
+        let options = {
+            let mut v = RunOptions::default();
+            v.help = help;
+            v
         };
         app.execute(["--help"], options).stdout
     };
-    let narrow = HelpOptions {
-        width: 40,
-        ..Default::default()
+    let narrow = {
+        let mut v = HelpOptions::default();
+        v.width = 40;
+        v
     };
     // An unset width inherits the CLI's. A width set by the run stays, even
     // when it equals the built-in default.
@@ -1849,9 +1855,10 @@ fn run_help_options_win_over_the_cli_defaults() {
     assert!(inherited.contains("seven eight\nnine ten"), "{inherited}");
     let explicit = help(app().help(narrow), HelpOptions::default().width(80));
     assert!(explicit.contains(&format!("\n{text}\n")), "{explicit}");
-    let declared = HelpOptions {
-        flag_order: fujo::help::FlagOrder::Declaration,
-        ..Default::default()
+    let declared = {
+        let mut v = HelpOptions::default();
+        v.flag_order = fujo::help::FlagOrder::Declaration;
+        v
     };
     let inherited = help(app().help(declared.clone()), HelpOptions::default());
     assert!(
@@ -1871,13 +1878,15 @@ fn run_help_options_win_over_the_cli_defaults() {
 #[test]
 fn short_help_keeps_an_enabled_show_advanced_setting() {
     let shown = |help: &str| help.contains("--isolate") && help.contains("--trace");
-    let advanced = || HelpOptions {
-        show_advanced: true,
-        ..Default::default()
+    let advanced = || {
+        let mut v = HelpOptions::default();
+        v.show_advanced = true;
+        v
     };
-    let options = |help: HelpOptions| RunOptions {
-        help,
-        ..Default::default()
+    let options = |help: HelpOptions| {
+        let mut v = RunOptions::default();
+        v.help = help;
+        v
     };
     // Set for the run.
     let help = noop(grouped()).execute(["--help"], options(advanced()));
@@ -1913,9 +1922,10 @@ fn help_never_spells_a_flag_like_an_enabled_builtin() {
     };
     let kebab = || HelpOptions::default().flag_spelling(FlagSpelling::Kebab);
     let app = noop(build()).config(ConfigSettings::new("app").no_config_flag());
-    let options = RunOptions {
-        help: kebab(),
-        ..Default::default()
+    let options = {
+        let mut v = RunOptions::default();
+        v.help = kebab();
+        v
     };
     // `--json`, `--quiet`, and `--no-config` belong to the CLI, so the flags
     // keep the spellings that reach them.
@@ -1956,12 +1966,14 @@ fn help_renders_constraints_at_any_width() {
             .constrain(Constraint::exactly_one((&all, &name)))
     };
     for width in [0, 1, 2, 3] {
-        let options = RunOptions {
-            help: HelpOptions {
-                width,
-                ..Default::default()
-            },
-            ..Default::default()
+        let options = {
+            let mut v = RunOptions::default();
+            v.help = {
+                let mut v = HelpOptions::default();
+                v.width = width;
+                v
+            };
+            v
         };
         let help = noop(build()).execute(["--help"], options).stdout;
         assert!(
@@ -2009,9 +2021,10 @@ fn help_marks_the_spellings_that_take_a_separate_boolean_value() {
 
 #[test]
 fn the_command_header_shows_the_version_on_default_command_help() {
-    let headed = || RunOptions {
-        help: HelpOptions::default().command_header(true),
-        ..Default::default()
+    let headed = || {
+        let mut v = RunOptions::default();
+        v.help = HelpOptions::default().command_header(true);
+        v
     };
     let command = || {
         Command::new("tool")
@@ -2672,9 +2685,10 @@ fn a_completion_fallback_status_stays_with_its_own_run() {
         .completions()
         .command(Command::new("run").action(|_| Ok(())));
     let channel = fujo::Output::capture(OutputOptions::default());
-    let options = || RunOptions {
-        channel: Some(channel.clone()),
-        ..Default::default()
+    let options = || {
+        let mut v = RunOptions::default();
+        v.channel = Some(channel.clone());
+        v
     };
     let fallback = app.execute(["__complete", "--", ""], options());
     assert_eq!((fallback.exit_code, fallback.error.is_none()), (1, true));
@@ -2887,9 +2901,10 @@ fn a_flag_order_set_for_the_run_outranks_a_flag_comparator_from_the_cli() {
     )
     .help(HelpOptions::default().sort_flags(|a, b| b.cmp(a)));
     let order = |help: HelpOptions| {
-        let options = RunOptions {
-            help,
-            ..Default::default()
+        let options = {
+            let mut v = RunOptions::default();
+            v.help = help;
+            v
         };
         let help = app.execute(["--help"], options).stdout;
         let mut names = ["apple", "mango", "zebra"];

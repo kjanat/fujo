@@ -122,14 +122,11 @@ fn a_tty_with_writers_still_has_no_animation_when_the_backend_is_disabled() {
         }
     }
     let data = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let output = Output::with_writers(
-        Writer(data.clone()),
-        Writer(data.clone()),
-        OutputOptions {
-            tty: true,
-            ..Default::default()
-        },
-    );
+    let output = Output::with_writers(Writer(data.clone()), Writer(data.clone()), {
+        let mut v = OutputOptions::default();
+        v.tty = true;
+        v
+    });
     output.spinner("work").succeed("ready");
     output.progress("items", 2).done("done");
     output.finish().unwrap();

@@ -348,9 +348,10 @@ fn a_json_table_stays_one_compact_line_on_a_terminal() {
             .table(&rows, &[Column::new("name", "Name")], TableFormat::Json)?;
         ctx.out.json(&fujo::json!({"name": "a"}))
     }));
-    let options = RunOptions {
-        color: Some(false),
-        ..Default::default()
+    let options = {
+        let mut v = RunOptions::default();
+        v.color = Some(false);
+        v
     };
     let result = app.run_with(Vec::<String>::new(), options, &Host { stdout_tty: true });
     // Only `Output::json` indents for a terminal. The table format writes
