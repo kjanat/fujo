@@ -382,12 +382,22 @@ impl Cli {
         let unowned = position
             .pending
             .is_some_and(|flag| !flag.allow_hyphen_values);
+        // Before a command is named, routing reads the flags of every command,
+        // so a word that spells one of them is not a value either.
+        let every = if route.is_empty() && unowned {
+            self.all_flags()
+        } else {
+            vec![]
+        };
+        let routed = parse::flag_lookup(&every, options);
+        let foreign = |value: &str| shaped(value) && match_flag(value, &routed).is_some();
         let mut seen = BTreeSet::new();
         Reply::of(
             commands
                 .into_iter()
                 .chain(values)
                 .filter(|value| clean(value) && value.starts_with(prefix) && position.takes(value))
+                .filter(|value| !foreign(value))
                 .filter(|value| !(unowned && self.reads_itself(value)))
                 .filter(|value| seen.insert(value.clone()))
                 .map(|value| match mode {
@@ -511,7 +521,11 @@ fn record(
             _ => return,
         },
         // A bare boolean may stand for `false`.
-        _ => !negated && flag.implicit_value() != Some(&serde_json::Value::Bool(false)),
+        _ => {
+            !negated
+                && (flag.kind != crate::schema::Kind::Boolean
+                    || flag.implicit_value() != Some(&serde_json::Value::Bool(false)))
+        }
     };
     active.insert(flag.name.clone(), on);
 }

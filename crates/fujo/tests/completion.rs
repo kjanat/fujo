@@ -1611,7 +1611,7 @@ fn a_declared_flag_with_a_released_builtin_spelling_keeps_its_arity() {
 fn a_variadic_flag_claims_a_dash_prefixed_word_only_as_its_first_value() {
     use fujo::value;
     let candidates = &["--", "--quiet", "--unknown", "-", "plain"];
-    let items = flag::array("items", value::string())
+    let items = flag::array("items", fujo::value::string())
         .variadic()
         .allow_hyphen_values()
         .complete(fixed(candidates));
@@ -1988,7 +1988,7 @@ fn a_variadic_flag_is_not_offered_a_word_the_program_reads_itself() {
     let take = || {
         command("take")
             .flag(
-                flag::array("items", value::string())
+                flag::array("items", fujo::value::string())
                     .variadic()
                     .complete(fixed(candidates)),
             )
@@ -2054,7 +2054,7 @@ fn a_long_run_of_variadic_values_filters_candidates_like_a_short_one() {
     let app = cli("demo").completions().command(
         command("take")
             .flag(
-                flag::array("items", value::string())
+                flag::array("items", fujo::value::string())
                     .variadic()
                     .complete(fixed(candidates)),
             )
@@ -2300,5 +2300,37 @@ fn an_output_mode_between_config_and_its_path_keeps_the_command() {
             &["--config", "--json", "cfg.toml", "run", "--branch", "ma"]
         ),
         (0, list(&["main"]))
+    );
+}
+
+#[test]
+fn a_cli_wide_variadic_flag_is_not_offered_a_flag_of_a_command() {
+    let app = cli("rootdemo")
+        .completions()
+        .flag(
+            flag::array("items", fujo::value::string())
+                .variadic()
+                .complete(fixed(&["--force", "plain"])),
+        )
+        .command(command("run").flag(flag::boolean("force")));
+    // Routing reads `--force` as the command's flag, so it is no value.
+    assert_eq!(ask(&app, &[], &["--items", ""]), (0, list(&["plain"])));
+}
+
+#[test]
+fn a_parsed_flag_that_stands_for_false_still_rules_a_flag_out() {
+    use fujo::command::Constraint;
+    let cache = flag::parse::<bool>("cache").optional_value(false);
+    let loud = flag::boolean("loud");
+    let app = cli("optdemo").completions().command(
+        command("go")
+            .constrain(Constraint::conflicts(&cache, &loud))
+            .flag(cache)
+            .flag(loud),
+    );
+    // The run counts any written flag that is not a boolean as supplied.
+    assert_eq!(
+        ask(&app, &[], &["go", "--cache", ""]),
+        (1, list(&["--loud"]))
     );
 }
