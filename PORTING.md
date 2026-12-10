@@ -4,8 +4,8 @@ Fujo ports [DreamCLI](https://github.com/kjanat/dreamcli) to Rust. The initial
 reference was commit
 [`f87c1672e10b27c066524a0715bfea0f714dd5bc`](https://github.com/kjanat/dreamcli/commit/f87c1672e10b27c066524a0715bfea0f714dd5bc)
 in `../dreamcli`. The current reference is commit
-[`8aa25ee85f78f2adba105c82e54cf79952db6aed`](https://github.com/kjanat/dreamcli/commit/8aa25ee85f78f2adba105c82e54cf79952db6aed),
-which follows DreamCLI 5.7.0. Fujo uses Rust types and explicit host interfaces
+[`08a44fabe62f30dde28c1388a6f82fca624250b1`](https://github.com/kjanat/dreamcli/commit/08a44fabe62f30dde28c1388a6f82fca624250b1),
+which follows DreamCLI 5.8.0. Fujo uses Rust types and explicit host interfaces
 across five crates.
 
 ## Preserved behavior
@@ -150,10 +150,8 @@ Fujo also differs in behavior:
 - A hidden or secret prompt whose validator rejects an answer shows a
   generic message. DreamCLI prints the validator's message, which can quote the
   secret.
-- An input prompt for an enum input asks again after an answer that is not one
-  of the values. DreamCLI accepts the answer and fails with `INVALID_ENUM`.
-  A prompt that lists its own choices is checked against those instead, so one
-  of those choices that is not an enum value still fails with `INVALID_ENUM`.
+- A prompt that lists its own choices for an enum input is checked against
+  those choices, so one that is not an enum value fails with `INVALID_ENUM`.
 - The terminal size is read once when a run starts. Concurrent activities do
   not follow later resizes, and print static lines when the size is unknown.
 - Completion scripts do not complete `--help=<topic>` values.
@@ -166,9 +164,6 @@ Fujo also differs in behavior:
   such a word with the allowed flags alone.
 - Dynamic completers are Rust closures that run in the program. Scripts reach
   them through `<program> __complete`, so the program must be on `PATH`.
-- An indexed env family whose templates or count can name one variable, such
-  as `M{index}1` and `M1{index}`, is a schema error. DreamCLI rejects only
-  identical templates.
 
 ## Optional integrations
 

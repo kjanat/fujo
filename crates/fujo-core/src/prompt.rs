@@ -358,8 +358,10 @@ pub enum Asked {
     Value(Value),
     /// The user gave no answer.
     Unanswered,
-    /// Every submitted answer was rejected.
+    /// An answer was rejected and the engine would not ask again.
     Invalid,
+    /// [`MAX_PROMPT_ATTEMPTS`] answers were rejected.
+    Exhausted,
 }
 pub fn cancelled() -> CliError {
     CliError::new("PROMPT_CANCELLED", "Prompt cancelled").exit_code(130)
@@ -404,7 +406,7 @@ pub(crate) fn present_with(
             return Ok(Asked::Invalid);
         }
     }
-    Ok(Asked::Invalid)
+    Ok(Asked::Exhausted)
 }
 /// Questions asked outside input resolution, one at a time.
 ///
@@ -496,7 +498,7 @@ impl PromptSession {
         match present_with(engine.as_ref(), &question, prepare) {
             Ok(Asked::Value(value)) => Ok(value),
             Ok(Asked::Unanswered) => Err(cancelled()),
-            Ok(Asked::Invalid) => Err(invalid()),
+            Ok(Asked::Invalid | Asked::Exhausted) => Err(invalid()),
             // An engine that checks answers itself reports a rejected one as a
             // validation error, which is the outcome above by another route.
             Err(error) if error.name == crate::error::ErrorKind::Validation => Err(invalid()),
