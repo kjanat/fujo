@@ -24,7 +24,7 @@ impl Choice {
 pub enum PromptKind {
     Input,
     /// Hidden text. Whitespace is preserved and no default applies.
-    Password,
+    Hidden,
     Confirm,
     Select,
     Multiselect,
@@ -54,7 +54,7 @@ pub struct Prompt {
     /// Whether surrounding whitespace is removed from a text answer.
     pub trim: bool,
     /// Policy for an empty text answer. `Skip` for inputs and `Retry` for
-    /// passwords when unset. A [`PromptSession`] reads an unset policy on an
+    /// hidden prompts when unset. A [`PromptSession`] reads an unset policy on an
     /// input prompt as `Accept`.
     pub empty: Option<EmptyAnswer>,
     /// Fewest choices a multiselect accepts.
@@ -107,12 +107,12 @@ impl Prompt {
     /// use fujo_core::prompt::{Answer, Prompt, PromptSession, TestPrompter};
     /// use std::sync::Arc;
     /// let session = PromptSession::new(Some(Arc::new(TestPrompter::new([" s3cret ".into()]))));
-    /// let token: String = session.ask(&Prompt::password("Token")).unwrap();
+    /// let token: String = session.ask(&Prompt::hidden("Token")).unwrap();
     /// assert_eq!(token, " s3cret ");
     /// ```
-    pub fn password(message: impl Into<String>) -> Self {
+    pub fn hidden(message: impl Into<String>) -> Self {
         Self {
-            kind: PromptKind::Password,
+            kind: PromptKind::Hidden,
             secret: true,
             trim: false,
             ..Self::input(message)
@@ -172,7 +172,7 @@ impl Prompt {
         self
     }
     /// Check each text answer. A rejection's message is shown before the
-    /// prompt asks again, except on a password or secret prompt, which shows
+    /// prompt asks again, except on a hidden or secret prompt, which shows
     /// a generic message so the answer is never repeated.
     pub fn validate(
         mut self,
@@ -182,11 +182,11 @@ impl Prompt {
         self
     }
     fn text(&self) -> bool {
-        matches!(self.kind, PromptKind::Input | PromptKind::Password)
+        matches!(self.kind, PromptKind::Input | PromptKind::Hidden)
     }
     /// Whether the answer is a secret.
-    fn hidden(&self) -> bool {
-        self.secret || self.kind == PromptKind::Password
+    fn is_hidden(&self) -> bool {
+        self.secret || self.kind == PromptKind::Hidden
     }
     /// Whether an input prompt's answer is one of its choices. An input prompt
     /// without choices takes any answer, and other kinds check their own.
@@ -224,7 +224,7 @@ impl Prompt {
             || (self.empty.is_some() && !self.text())
             || ((self.min.is_some() || self.max.is_some()) && self.kind != PromptKind::Multiselect)
             || self.min.zip(self.max).is_some_and(|(min, max)| min > max)
-            || (self.kind == PromptKind::Password && self.empty == Some(EmptyAnswer::Skip))
+            || (self.kind == PromptKind::Hidden && self.empty == Some(EmptyAnswer::Skip))
         {
             return Err(CliError::new(
                 "INVALID_SCHEMA",
@@ -237,7 +237,7 @@ impl Prompt {
     /// validation, and choice rules.
     pub fn prepare(&self, answer: Value) -> Prepared {
         match self.kind {
-            PromptKind::Input | PromptKind::Password => {
+            PromptKind::Input | PromptKind::Hidden => {
                 let Some(text) = answer.as_str() else {
                     return Prepared::Retry("Please enter text.".into());
                 };
@@ -252,7 +252,7 @@ impl Prompt {
                     {
                         return Prepared::Value(default.clone());
                     }
-                    let fallback = if self.kind == PromptKind::Password {
+                    let fallback = if self.kind == PromptKind::Hidden {
                         EmptyAnswer::Retry
                     } else {
                         EmptyAnswer::Skip
@@ -274,7 +274,7 @@ impl Prompt {
                 {
                     // The validator's words may quote the answer, and a
                     // rejection is shown to whoever is at the terminal.
-                    return Prepared::Retry(if self.hidden() {
+                    return Prepared::Retry(if self.is_hidden() {
                         "Please enter a valid value.".into()
                     } else {
                         error.message
@@ -346,7 +346,7 @@ pub trait PromptEngine: Send + Sync {
     /// Whether the engine can read an answer without echoing it.
     ///
     /// `false` unless the engine says otherwise, so an engine written for
-    /// visible text is never handed a [`Prompt::password`]. That prompt fails
+    /// visible text is never handed a [`Prompt::hidden`]. That prompt fails
     /// with `PROMPT_UNSUPPORTED` instead.
     fn supports_hidden(&self) -> bool {
         false
@@ -379,9 +379,9 @@ pub(crate) fn present_with(
     prepare: impl Fn(Value) -> Prepared,
 ) -> Result<Asked> {
     prompt.validate_definition()?;
-    if prompt.kind == PromptKind::Password && !engine.supports_hidden() {
+    if prompt.kind == PromptKind::Hidden && !engine.supports_hidden() {
         return Err(
-            CliError::new("PROMPT_UNSUPPORTED", "Hidden password input is unavailable")
+            CliError::new("PROMPT_UNSUPPORTED", "Hidden input is unavailable")
                 .suggest("Use a prompt engine with hidden-input support"),
         );
     }
@@ -508,11 +508,11 @@ impl PromptSession {
     /// multiselect.
     ///
     /// An answer of another type fails with `PROMPT_TYPE_MISMATCH`. The
-    /// message never quotes the answer to a secret or password prompt.
+    /// message never quotes the answer to a secret or hidden prompt.
     pub fn ask<T: serde::de::DeserializeOwned>(&self, prompt: &Prompt) -> Result<T> {
         serde_json::from_value(self.ask_value(prompt)?).map_err(|error| {
             // Serde's message quotes the value it rejected.
-            let detail = if prompt.secret || prompt.kind == PromptKind::Password {
+            let detail = if prompt.secret || prompt.kind == PromptKind::Hidden {
                 String::new()
             } else {
                 format!(": {error}")

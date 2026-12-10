@@ -54,7 +54,7 @@ fn render(prompt: &Prompt) -> String {
 impl PromptEngine for TerminalPrompter {
     fn prompt(&self, prompt: &Prompt) -> Result<Option<Value>> {
         self.output.try_raw_stderr(&render(prompt))?;
-        let answer = if prompt.secret || prompt.kind == PromptKind::Password {
+        let answer = if prompt.secret || prompt.kind == PromptKind::Hidden {
             secret_answer(rpassword::read_password())?
         } else {
             let mut answer = String::new();
@@ -81,7 +81,7 @@ impl PromptEngine for TerminalPrompter {
                 })
         };
         match prompt.kind {
-            PromptKind::Input | PromptKind::Password => Ok(Some(json!(answer))),
+            PromptKind::Input | PromptKind::Hidden => Ok(Some(json!(answer))),
             PromptKind::Confirm => match answer.to_lowercase().as_str() {
                 "y" | "yes" | "true" | "1" => Ok(Some(json!(true))),
                 "n" | "no" | "false" | "0" => Ok(Some(json!(false))),
