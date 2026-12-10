@@ -105,7 +105,7 @@ cargo add fujo
 
 ```toml
 [dependencies]
-fujo = "0.4.1"
+fujo = "0.4.2"
 ```
 
 Fujo requires Rust 1.99 or newer. `rust-toolchain.toml` pins the development
@@ -1034,7 +1034,7 @@ prompt implementation:
 
 ```toml
 [dependencies]
-fujo = { version = "0.4.1", default-features = false }
+fujo = { version = "0.4.2", default-features = false }
 ```
 
 Add `features = ["url", "chrono"]` to enable those integrations. Cargo combines
