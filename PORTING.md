@@ -113,7 +113,7 @@ use `&Path`, including non-Unicode paths and custom native defaults. Converting 
 positional input with `.variadic()` wraps its scalar default in a one-element
 vector and preserves required-value access.
 
-## Differences from DreamCLI 5.7
+## Differences from DreamCLI 5.8
 
 These DreamCLI features depend on JavaScript and have no Fujo counterpart:
 

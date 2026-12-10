@@ -3342,7 +3342,7 @@ fn an_input_prompt_fails_after_ten_rejected_answers() {
     };
     // Running out of retries ends the run, even though the input has a default.
     assert_eq!(code(&run_with(20)), "PROMPT_INVALID");
-    // Running out of answers is a cancellation, which still uses the default.
+    // Running out of answers leaves the prompt unanswered, which uses the default.
     let result = run_with(3);
     assert_eq!(result.resolved.unwrap().get(&region).unwrap(), "eu");
 }
