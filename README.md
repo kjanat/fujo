@@ -503,9 +503,10 @@ prompts only when its `supports_hidden()` returns `true`. Otherwise the prompt
 fails with `PROMPT_UNSUPPORTED`. Text prompts trim answers unless `.trim(false)`.
 `.empty(EmptyAnswer::Accept)` keeps a blank answer and `EmptyAnswer::Retry`
 asks again. `Prompt::multiselect(...).min(1).max(2)` bounds a selection. A
-prompt stops after ten rejected answers. A hidden prompt or a handler question
-then fails with `PROMPT_INVALID`. Any other input prompt falls back to the
-input's default or missing-value handling.
+prompt stops after ten rejected answers and fails with `PROMPT_INVALID`. A
+prompt that gets no answer, or whose engine declines to ask again, falls back to
+the input's default or missing-value handling, except a hidden prompt or a
+handler question, which fails. A cancelled prompt fails with `PROMPT_CANCELLED`.
 
 A scripted or custom engine can answer an input prompt with a value in the
 input's own type, such as a number. A prompt validator accepts only text. Text

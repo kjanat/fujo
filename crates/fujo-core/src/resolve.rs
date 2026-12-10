@@ -507,8 +507,9 @@ fn resolve_input(
                 .map(|v| crate::prompt::Choice::new(v.as_str(), v))
                 .collect();
         }
-        // An unanswered or rejected prompt falls through to the default. A
-        // hidden prompt has no default worth guessing, so it ends the run instead.
+        // An unanswered or declined prompt falls through to the default, except a
+        // hidden one, which has no default worth guessing. Answers rejected until
+        // the retries run out end the run for every prompt.
         let hidden = prompt.kind == PromptKind::Hidden;
         let prepare = |answer| prepare_answer(input, &prompt, answer);
         let answer = match crate::prompt::present_with(engine.as_ref(), &prompt, prepare)? {
@@ -517,7 +518,8 @@ fn resolve_input(
                 return Err(crate::prompt::cancelled());
             }
             crate::prompt::Asked::Invalid if hidden => return Err(crate::prompt::invalid()),
-            _ => None,
+            crate::prompt::Asked::Exhausted => return Err(crate::prompt::invalid()),
+            crate::prompt::Asked::Unanswered | crate::prompt::Asked::Invalid => None,
         };
         if let Some(value) = answer {
             selected = Some((

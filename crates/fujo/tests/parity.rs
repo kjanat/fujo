@@ -3328,3 +3328,21 @@ fn a_text_prompt_on_an_enum_input_asks_again_after_an_answer_off_the_list() {
     assert_eq!(resolved.get(&defaulted).unwrap(), "eu");
     assert!(engine.retries().is_empty());
 }
+
+#[test]
+fn an_input_prompt_fails_after_ten_rejected_answers() {
+    let region = flag::enumeration("region", ["us", "eu"])
+        .prompt(Prompt::input("Region"))
+        .default("eu".to_owned());
+    let run_with = |count: usize| {
+        let engine = Recording::new((0..count).map(|_| Answer::from("typo")));
+        let mut options = RunOptions::default();
+        options.resolve.prompter = Some(engine);
+        noop(Command::new("x").flag(region.clone())).execute([] as [&str; 0], options)
+    };
+    // Running out of retries ends the run, even though the input has a default.
+    assert_eq!(code(&run_with(20)), "PROMPT_INVALID");
+    // Running out of answers leaves the prompt unanswered, which uses the default.
+    let result = run_with(3);
+    assert_eq!(result.resolved.unwrap().get(&region).unwrap(), "eu");
+}
