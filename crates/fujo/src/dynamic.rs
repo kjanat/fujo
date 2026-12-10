@@ -194,13 +194,14 @@ impl Cli {
         let tokens: Vec<OsString> = words.iter().map(OsString::from).collect();
         let owned = self.owned_operands(&tokens, options);
         let mut args = Args { tokens, owned };
+        // The run takes the output modes out before it reads `--config`.
+        crate::cli::strip_modes(&mut args, &self.schema().builtins, &mut Default::default());
         if self.schema().config
             && let Err(error) = crate::cli::extract_config(&mut args, self.schema().no_config_flag)
             && error.code == "INVALID_VALUE"
         {
             return Err(());
         }
-        crate::cli::strip_modes(&mut args, &self.schema().builtins, &mut Default::default());
         let text = |tokens: &[OsString]| -> Vec<String> {
             tokens
                 .iter()
