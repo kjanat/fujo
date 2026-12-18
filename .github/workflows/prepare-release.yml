@@ -39,7 +39,8 @@ jobs:
         with:
           ref: ${{ fromJSON(steps.beepboop.outputs.context).sourceSha }}
           persist-credentials: false
-      - uses: kjanat/beepboop/actions/prepare@v1
+      - name: Apply release changes
+        uses: kjanat/beepboop/actions/prepare@v1
         with:
           mode: apply
           context: ${{ steps.beepboop.outputs.context }}
@@ -50,7 +51,8 @@ jobs:
         with: { tag: "v${{ fromJSON(steps.beepboop.outputs.context).version }}" }
       - name: Test the prepared workspace
         run: cargo test --workspace --locked
-      - uses: kjanat/beepboop/actions/prepare@v1
+      - name: Submit release changes
+        uses: kjanat/beepboop/actions/prepare@v1
         with:
           mode: submit
           context: ${{ steps.beepboop.outputs.context }}
