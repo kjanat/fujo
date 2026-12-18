@@ -8,6 +8,8 @@ use fujo_core::command::SHELLS;
 use fujo_core::parse::ParseOptions;
 use fujo_core::schema::InputSchema;
 use fujo_core::schema::Kind;
+use fujo_core::schema::PathChecks;
+use fujo_core::schema::PathType;
 use fujo_core::schema::Split;
 use fujo_core::schema::ValueArity;
 use std::fmt::Write;
@@ -46,6 +48,7 @@ impl Shell {
 enum Values {
     Text,
     Files,
+    Directories,
     Choices(Vec<String>),
     /// Candidates the program computes when asked, and the values a script
     /// offers when the program is missing or declines to answer.
@@ -72,7 +75,7 @@ impl Values {
             let element = match Self::of(element) {
                 // Suggestions are declared on the collection and name its
                 // elements. The value of a key/value entry has none.
-                Self::Text | Self::Files
+                Self::Text | Self::Files | Self::Directories
                     if !input.suggestions.is_empty() && input.kind != Kind::KeyValue =>
                 {
                     Self::Choices(input.suggestions.clone())
@@ -94,7 +97,11 @@ impl Values {
         } else if !target.suggestions.is_empty() {
             Self::Choices(target.suggestions.clone())
         } else if target.kind == Kind::Path {
-            Self::Files
+            match target.path_checks.as_ref().and_then(PathChecks::path_type) {
+                Some(PathType::Directory) => Self::Directories,
+                // File completion includes directories so users can descend into them.
+                Some(PathType::File) | None => Self::Files,
+            }
         } else {
             Self::Text
         }
@@ -676,10 +683,29 @@ fn posix_values(values: &Values, bash: bool) -> String {
                 "      COMPREPLY=(); for token in \"${candidates[@]}\"; do [[ $token == \"$value_cur\"* ]] && COMPREPLY+=(\"$prefix$token\"); done\n"
             } else { "      compadd -- \"${candidates[@]}\"; return\n" });
         }
-        Values::Files => script.push_str(if bash {
-            "      compopt -o filenames 2>/dev/null\n      COMPREPLY=(); while IFS= read -r token; do COMPREPLY+=(\"$prefix$token\"); done < <(compgen -f -- \"$value_cur\")\n"
-        } else { "      _files; return\n" }),
-        Values::Text => return if bash { "      COMPREPLY=(); return\n" } else { "      return 1\n" }.into(),
+        Values::Files | Values::Directories => {
+            let directories = matches!(values, Values::Directories);
+            if bash {
+                let mode = if directories { "-d" } else { "-f" };
+                let _ = writeln!(
+                    script,
+                    "      compopt -o filenames 2>/dev/null\n      COMPREPLY=(); while IFS= read -r token; do COMPREPLY+=(\"$prefix$token\"); done < <(compgen {mode} -- \"$value_cur\")"
+                );
+            } else if directories {
+                // _files -/ retries with all files when no directory matches.
+                script.push_str("      _path_files -/; return\n");
+            } else {
+                script.push_str("      _files; return\n");
+            }
+        }
+        Values::Text => {
+            return if bash {
+                "      COMPREPLY=(); return\n"
+            } else {
+                "      return 1\n"
+            }
+            .into();
+        }
         Values::Collection { .. } | Values::Dynamic(_) => unreachable!(),
     }
     if bash {
@@ -740,11 +766,11 @@ fn posix(
     let bash = shell == Shell::Bash;
     let mut script = if bash {
         format!(
-            "{function}() {{\n  local cur prev path='' token i skip=0 pos=0 literal=0 files=0 cword\n  local pending='' many='' truth=0 short_flag short_tail short_prefix short_char short_required delimiter\n  local -a words candidates=() extra=()\n  if type _comp_get_words &>/dev/null; then\n    _comp_get_words -n =: cur prev words cword\n  elif type _get_comp_words_by_ref &>/dev/null; then\n    _get_comp_words_by_ref -n =: cur prev words cword\n  else\n    words=(); cword=0\n    for ((i=0; i<${{#COMP_WORDS[@]}}; i++)); do\n      if (( i > 0 )) && [[ ${{COMP_WORDS[i]}} == =* || ${{COMP_WORDS[i]}} == :* || ${{COMP_WORDS[i-1]}} == *= || ${{COMP_WORDS[i-1]}} == *: ]]; then\n        words[${{#words[@]}}-1]+=${{COMP_WORDS[i]}}\n      else\n        words+=(\"${{COMP_WORDS[i]}}\")\n      fi\n      (( i == COMP_CWORD )) && cword=$((${{#words[@]}}-1))\n    done\n    cur=${{words[cword]}} prev=${{words[cword-1]}}\n  fi\n  for ((i=1; i<cword; i++)); do\n"
+            "{function}() {{\n  local cur prev path='' token i skip=0 pos=0 literal=0 files='' cword\n  local pending='' many='' truth=0 short_flag short_tail short_prefix short_char short_required delimiter\n  local -a words candidates=() extra=()\n  if type _comp_get_words &>/dev/null; then\n    _comp_get_words -n =: cur prev words cword\n  elif type _get_comp_words_by_ref &>/dev/null; then\n    _get_comp_words_by_ref -n =: cur prev words cword\n  else\n    words=(); cword=0\n    for ((i=0; i<${{#COMP_WORDS[@]}}; i++)); do\n      if (( i > 0 )) && [[ ${{COMP_WORDS[i]}} == =* || ${{COMP_WORDS[i]}} == :* || ${{COMP_WORDS[i-1]}} == *= || ${{COMP_WORDS[i-1]}} == *: ]]; then\n        words[${{#words[@]}}-1]+=${{COMP_WORDS[i]}}\n      else\n        words+=(\"${{COMP_WORDS[i]}}\")\n      fi\n      (( i == COMP_CWORD )) && cword=$((${{#words[@]}}-1))\n    done\n    cur=${{words[cword]}} prev=${{words[cword-1]}}\n  fi\n  for ((i=1; i<cword; i++)); do\n"
         )
     } else {
         format!(
-            "#compdef {}\n{function}() {{\n  local cur=\"$words[CURRENT]\" prev=\"$words[CURRENT-1]\" path='' token i skip=0 pos=0 literal=0 files=0\n  local pending='' many='' truth=0 short_flag short_tail short_prefix short_char short_required delimiter\n  local -a candidates extra commands flags\n  for ((i=2; i<CURRENT; i++)); do\n",
+            "#compdef {}\n{function}() {{\n  local cur=\"$words[CURRENT]\" prev=\"$words[CURRENT-1]\" path='' token i skip=0 pos=0 literal=0 files=''\n  local pending='' many='' truth=0 short_flag short_tail short_prefix short_char short_required delimiter\n  local -a candidates extra commands flags\n  for ((i=2; i<CURRENT; i++)); do\n",
             program.name
         )
     };
@@ -835,7 +861,8 @@ fn posix(
                     continue;
                 }
                 Values::Text | Values::Dynamic(_) => continue,
-                Values::Files => "files=1".to_owned(),
+                Values::Files => "files=-f".to_owned(),
+                Values::Directories => "files=-d".to_owned(),
                 Values::Choices(choices) => format!("extra+=({})", words(choices)),
             };
             let _ = writeln!(
@@ -885,11 +912,11 @@ fn posix(
         });
     }
     if bash {
-        script.push_str("  candidates+=(\"${extra[@]}\")\n  COMPREPLY=(); for token in \"${candidates[@]}\"; do [[ $token == \"$cur\"* ]] && COMPREPLY+=(\"$token\"); done\n  if (( files )); then\n    compopt -o filenames 2>/dev/null\n    while IFS= read -r token; do COMPREPLY+=(\"$token\"); done < <(compgen -f -- \"$cur\")\n  fi\n}\n");
+        script.push_str("  candidates+=(\"${extra[@]}\")\n  COMPREPLY=(); for token in \"${candidates[@]}\"; do [[ $token == \"$cur\"* ]] && COMPREPLY+=(\"$token\"); done\n  if [[ -n $files ]]; then\n    compopt -o filenames 2>/dev/null\n    while IFS= read -r token; do COMPREPLY+=(\"$token\"); done < <(compgen \"$files\" -- \"$cur\")\n  fi\n}\n");
         let _ = writeln!(script, "complete -F {function} -- {}", quote(&program.name));
     } else {
         script.push_str(
-            "  extra=(\"${(@)${(@)extra//\\\\/\\\\\\\\}//:/\\\\:}\")\n  (( $#commands )) && _describe -t commands 'command' commands\n  (( $#flags )) && _describe -t options 'option' flags\n  (( $#extra )) && _describe -t values 'value' extra\n  (( files )) && _files\n  return 0\n}\n",
+            "  extra=(\"${(@)${(@)extra//\\\\/\\\\\\\\}//:/\\\\:}\")\n  (( $#commands )) && _describe -t commands 'command' commands\n  (( $#flags )) && _describe -t options 'option' flags\n  (( $#extra )) && _describe -t values 'value' extra\n  case $files in\n    -d) _path_files -/ ;;\n    -f) _files ;;\n  esac\n  return 0\n}\n",
         );
         let _ = writeln!(
             script,
@@ -957,6 +984,10 @@ fn fish_collection(function: &str) -> String {
     set value_cur "$parts[2]"
   end
   switch $kind
+    case directories
+      for candidate in (__fish_complete_directories "$value_cur")
+        printf '%s%s\n' "$prefix" "$candidate"
+      end
     case files
       for candidate in (__fish_complete_path "$value_cur")
         printf '%s%s\n' "$prefix" "$candidate"
@@ -986,7 +1017,8 @@ fn fish_collection_call(values: &Values, function: &str) -> String {
         } => (element.as_ref(), delimiter.as_deref(), *keyed),
         values => (values, None, false),
     };
-    let (kind, choices) = match element {
+    let (kind, choices) = match element.fallback() {
+        Values::Directories => ("directories", String::new()),
         Values::Files => ("files", String::new()),
         Values::Choices(choices) => (
             "choices",
@@ -1182,7 +1214,7 @@ fn fish(
         }
         for positional in node.positionals() {
             let action = match &positional.values {
-                Values::Collection { .. } => format!(
+                Values::Directories | Values::Collection { .. } => format!(
                     "-f -a {}",
                     fish_collection_action(&positional.values, function)
                 ),
@@ -1247,7 +1279,7 @@ fn fish_values(values: &Values, function: &str, arity: ValueArity) -> String {
         " -x"
     };
     match values {
-        Values::Collection { .. } => format!(
+        Values::Directories | Values::Collection { .. } => format!(
             "{exclusive} -a {}",
             fish_collection_action(values, function)
         ),
@@ -1320,6 +1352,7 @@ fn ps_values(values: &Values) -> String {
             "$matches = @(@({}) | Where-Object {{ $_.StartsWith($valueCur, [StringComparison]::OrdinalIgnoreCase) }}); if ($matches.Count) {{ $matches | ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($prefix + $_, $_, 'ParameterValue', $_) }} }} else {{ & $noResults $wordToComplete }}; return",
             ps_words(choices)
         ),
+        Values::Directories => "& $completeFiles $valueCur $prefix -Directories; return".into(),
         Values::Files => "& $completeFiles $valueCur $prefix; return".into(),
         Values::Text | Values::Dynamic(_) => "& $noResults $wordToComplete; return".into(),
     }
@@ -1349,8 +1382,9 @@ fn powershell(
     if ($emptyResultsSupported) {{ '' }} elseif ($text) {{ [System.Management.Automation.CompletionResult]::new($text, $text, 'ParameterValue', $text) }}
   }}
   $completeFiles = {{
-    param($text, $prefix = '')
+    param($text, $prefix = '', [switch]$Directories)
     $matches = @([System.Management.Automation.CompletionCompleters]::CompleteFilename($text))
+    if ($Directories) {{ $matches = @($matches | Where-Object ResultType -eq 'ProviderContainer') }}
     if ($matches.Count) {{
       foreach ($match in $matches) {{ [System.Management.Automation.CompletionResult]::new($prefix + $match.CompletionText, $match.ListItemText, $match.ResultType, $match.ToolTip) }}
     }} else {{ & $noResults ($prefix + $text) }}
@@ -1454,7 +1488,7 @@ fn powershell(
     for node in nodes {
         for positional in node.positionals() {
             let action = match positional.values.fallback() {
-                Values::Collection { .. } => format!(
+                Values::Directories | Values::Collection { .. } => format!(
                     "$valueCur = $wordToComplete; $prefix = ''; {}",
                     ps_values(&positional.values)
                 ),

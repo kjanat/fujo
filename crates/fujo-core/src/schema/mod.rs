@@ -226,6 +226,11 @@ pub struct PathChecks {
     pub(crate) create: bool,
 }
 impl PathChecks {
+    /// The required kind of an existing path, independent of whether it may be missing.
+    pub fn path_type(&self) -> Option<PathType> {
+        self.path_type
+    }
+
     pub fn file() -> Self {
         Self {
             must_exist: true,

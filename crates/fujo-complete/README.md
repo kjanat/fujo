@@ -46,6 +46,19 @@ The generator uses that metadata to complete arguments for the current command.
 Scripts follow variadic flags and separate boolean values, and leave out
 stdin-only inputs.
 
+## Path completion
+
+Use `flag::path("root").path_checks(PathChecks::directory())` to offer only
+directories. The same check works on `arg::path` and on each element of a
+variadic argument when applied before `.variadic()`. Import `PathChecks`
+from `fujo_core::schema`.
+
+File checks and unrestricted paths use native filename completion so you can
+navigate into directories to select a file. The shell suggests existing paths
+even when `.allow_missing()` or `.create()` permits a new name. Completion
+never creates a directory. Explicit suggestions and dynamic results still
+take precedence over filesystem candidates.
+
 ## Dynamic candidates
 
 When a schema declares a completer or a constraint that excludes inputs, the
