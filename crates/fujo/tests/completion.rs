@@ -2334,3 +2334,79 @@ fn a_parsed_flag_that_stands_for_false_still_rules_a_flag_out() {
         (1, list(&["--loud"]))
     );
 }
+
+#[test]
+#[cfg(feature = "shell-tests")]
+fn path_checks_restrict_directories_and_keep_file_navigation() {
+    use fujo::schema::PathChecks;
+    let app = cli("demo").default(
+        command("run")
+            .flag(
+                flag::path("root")
+                    .alias("r")
+                    .path_checks(PathChecks::directory()),
+            )
+            .flag(flag::path("cache").path_checks(PathChecks::directory().create()))
+            .flag(flag::path("file").path_checks(PathChecks::file()))
+            .flag(flag::path("out").path_checks(PathChecks::file().allow_missing()))
+            .flag(flag::path("any"))
+            .flag(
+                flag::path("dynamic")
+                    .path_checks(PathChecks::directory())
+                    .complete(fixed(&["other"])),
+            )
+            .arg(fujo::arg::path("first").path_checks(PathChecks::directory()))
+            .arg(
+                fujo::arg::path("dirs")
+                    .path_checks(PathChecks::directory().allow_missing())
+                    .variadic(),
+            ),
+    );
+    let dir = workspace();
+    std::fs::create_dir(dir.path().join("item dir")).unwrap();
+    std::fs::write(dir.path().join("item.txt"), "").unwrap();
+    std::fs::create_dir(dir.path().join("nested")).unwrap();
+    std::fs::write(dir.path().join("nested/input.txt"), "").unwrap();
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        let directory = match shell {
+            Shell::Bash => "item dir",
+            Shell::Zsh => r"item\ dir/",
+            Shell::Fish => "item dir/",
+            Shell::PowerShell => "'item dir'",
+        };
+        let nested = match shell {
+            Shell::Fish | Shell::Zsh => "nested/",
+            _ => "nested",
+        };
+        let inline = format!("--root={directory}");
+        let cases: &[(&[&str], &str)] = &[
+            (&["demo", "--root", "ite"], directory),
+            (&["demo", "--root=ite"], &inline),
+            (&["demo", "-r", "ite"], directory),
+            (&["demo", "--cache", "ite"], directory),
+            (&["demo", "ite"], directory),
+            (&["demo", "nested", "ite"], directory),
+            (&["demo", "--dynamic", "ite"], directory),
+            (&["demo", "--root", "inp"], ""),
+            (&["demo", "inp"], ""),
+            (&["demo", "--file", "inp"], "input.txt"),
+            (&["demo", "--out", "inp"], "input.txt"),
+            (&["demo", "--any", "inp"], "input.txt"),
+            (&["demo", "--file", "nes"], nested),
+            (&["demo", "--file", "nested/inp"], "nested/input.txt"),
+        ];
+        let inputs = cases.iter().map(|&(words, _)| words).collect::<Vec<_>>();
+        let results = script_results_in(dir.path(), shell, &inputs, generate(app.schema(), shell));
+        assert_eq!(results.len(), cases.len(), "{shell:?}");
+        for (&(words, want), actual) in cases.iter().zip(results) {
+            if want.is_empty() {
+                assert!(
+                    actual.is_empty() || (shell == Shell::PowerShell && actual == ["inp"]),
+                    "{shell:?} {words:?}: {actual:?}"
+                );
+            } else {
+                assert_eq!(actual, [want], "{shell:?} {words:?}");
+            }
+        }
+    }
+}
