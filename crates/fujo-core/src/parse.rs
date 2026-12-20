@@ -48,6 +48,24 @@ enum Token {
     Positional(OsString),
     Separator,
 }
+fn long_parts(raw: &OsStr) -> Result<(String, Option<OsString>)> {
+    let raw = os_strip_prefix(raw, "--").expect("long flag");
+    if let Some(index) = raw.as_encoded_bytes().iter().position(|&b| b == b'=') {
+        let name = std::str::from_utf8(&raw.as_encoded_bytes()[..index])
+            .map_err(|_| CliError::parse("INVALID_UTF8", "Flag names must be valid UTF-8"))?;
+        let value = os_strip_prefix(&raw, &format!("{name}=")).expect("equals prefix");
+        Ok((name.into(), Some(value)))
+    } else {
+        Ok((text(&raw)?.into(), None))
+    }
+}
+fn valid_prefix(raw: &OsStr) -> &str {
+    raw.to_str().unwrap_or_else(|| {
+        let bytes = raw.as_encoded_bytes();
+        let end = std::str::from_utf8(bytes).unwrap_err().valid_up_to();
+        std::str::from_utf8(&bytes[..end]).expect("valid prefix")
+    })
+}
 /// `owned` marks the flag-shaped words that a hyphen-value flag takes as its
 /// value. They are never read as flags, so they need not spell one.
 fn tokenize(argv: &[OsString], owned: &[bool]) -> Result<Vec<Token>> {
@@ -61,25 +79,8 @@ fn tokenize(argv: &[OsString], owned: &[bool]) -> Result<Vec<Token>> {
                 past = true;
                 Token::Separator
             } else if raw.as_encoded_bytes().starts_with(b"--") {
-                let raw = os_strip_prefix(raw, "--").expect("long flag");
-                let (name, value) = if let Some(index) =
-                    raw.as_encoded_bytes().iter().position(|&b| b == b'=')
-                {
-                    let name =
-                        std::str::from_utf8(&raw.as_encoded_bytes()[..index]).map_err(|_| {
-                            CliError::parse("INVALID_UTF8", "Flag names must be valid UTF-8")
-                        })?;
-                    (
-                        OsStr::new(name),
-                        Some(os_strip_prefix(&raw, &format!("{name}=")).expect("equals prefix")),
-                    )
-                } else {
-                    (raw.as_os_str(), None)
-                };
-                Token::LongFlag {
-                    name: text(name)?.into(),
-                    value,
-                }
+                let (name, value) = long_parts(raw)?;
+                Token::LongFlag { name, value }
             } else if raw.as_encoded_bytes().starts_with(b"-") && raw != "-" {
                 Token::ShortFlags(os_strip_prefix(raw, "-").expect("short flag"))
             } else {
@@ -296,21 +297,84 @@ pub fn effective_flag_lookup<'a>(
 fn flag_shaped(token: &OsStr) -> bool {
     token.as_encoded_bytes().starts_with(b"-") && token != "-"
 }
-/// Whether a flag-shaped token spells a flag of this command or the help flag.
-fn known_spelling(token: &OsStr, lookup: &BTreeMap<String, (&InputSchema, bool)>) -> bool {
-    let Some(token) = token.to_str() else {
-        return false;
-    };
-    if let Some(long) = token.strip_prefix("--") {
-        let name = long.split_once('=').map_or(long, |(name, _)| name);
-        name == "help" || lookup.contains_key(name)
+/// The final flag of an option token, with its inline (possibly native) value.
+/// Earlier members of a short cluster are independent switches.
+pub fn match_flag<'a>(
+    raw: &OsStr,
+    lookup: &BTreeMap<String, (&'a InputSchema, bool)>,
+) -> Option<(&'a InputSchema, bool, Option<OsString>)> {
+    if !flag_shaped(raw) || raw == "--" {
+        return None;
+    }
+    if raw.as_encoded_bytes().starts_with(b"--") {
+        let (name, value) = long_parts(raw).ok()?;
+        let (flag, negated) = lookup.get(&name).copied()?;
+        return Some((flag, negated, value));
+    }
+    let raw = os_strip_prefix(raw, "-")?;
+    let chars = valid_prefix(&raw);
+    for (offset, c) in chars.char_indices() {
+        let (flag, negated) = lookup.get(&c.to_string()).copied()?;
+        let end = offset + c.len_utf8();
+        let tail = os_strip_prefix(&raw, &chars[..end])?;
+        if (!negated && flag.expects_value()) || tail.is_empty() {
+            return Some((flag, negated, (!tail.is_empty()).then_some(tail)));
+        }
+    }
+    None
+}
+
+fn known_spelling(
+    token: &OsStr,
+    lookup: &BTreeMap<String, (&InputSchema, bool)>,
+    globals: &[crate::command::GlobalFlag<'_>],
+) -> bool {
+    if token.as_encoded_bytes().starts_with(b"--") {
+        let Ok((name, inline)) = long_parts(token) else {
+            return false;
+        };
+        lookup.contains_key(&name)
+            || globals.iter().any(|flag| {
+                flag.long.trim_start_matches('-') == name
+                    && (inline.is_none()
+                        || matches!(
+                            flag.long,
+                            "--help" | "--json" | "--quiet" | "--config" | "--completions"
+                        ))
+            })
     } else {
-        token[1..]
-            .chars()
-            .next()
-            .is_some_and(|c| c == 'h' || lookup.contains_key(&c.to_string()))
+        valid_prefix(token)
+            .strip_prefix('-')
+            .and_then(|s| s.chars().next())
+            .is_some_and(|c| {
+                let name = c.to_string();
+                lookup.contains_key(&name)
+                    || globals.iter().any(|flag| {
+                        flag.short
+                            .is_some_and(|short| short.trim_start_matches('-') == name)
+                    })
+            })
     }
 }
+
+/// Whether an ordinary separate value is allowed (the first variadic value
+/// additionally permits an unknown flag spelling).
+pub fn accepts_separate_value(flag: &InputSchema, token: &OsStr) -> bool {
+    token != "--" && (!flag_shaped(token) || flag.allow_hyphen_values)
+}
+
+fn variadic_value(
+    flag: &InputSchema,
+    token: &OsStr,
+    first: bool,
+    lookup: &BTreeMap<String, (&InputSchema, bool)>,
+    globals: &[crate::command::GlobalFlag<'_>],
+) -> bool {
+    token != "--"
+        && (!flag_shaped(token)
+            || (first && (flag.allow_hyphen_values || !known_spelling(token, lookup, globals))))
+}
+
 /// How many tokens after `argv[index]` the flag written there takes as its
 /// values. Routing uses this to tell a flag's value from a command name.
 ///
@@ -334,62 +398,45 @@ pub fn following_values(
     index: usize,
     lookup: &BTreeMap<String, (&InputSchema, bool)>,
 ) -> usize {
-    let Some(raw) = argv.get(index) else {
+    following_values_with_globals(argv, index, lookup, &[])
+}
+
+/// Count actual following operands, with host-intercepted spellings known to
+/// the scanner but not treated as application flags.
+pub fn following_values_with_globals(
+    argv: &[OsString],
+    index: usize,
+    lookup: &BTreeMap<String, (&InputSchema, bool)>,
+    globals: &[crate::command::GlobalFlag<'_>],
+) -> usize {
+    let Some(raw) = argv.get(index) else { return 0 };
+    let Some((flag, false, inline)) = match_flag(raw, lookup) else {
         return 0;
     };
+    let long = raw.as_encoded_bytes().starts_with(b"--");
     let next = argv.get(index + 1);
-    if let Some(long) = os_strip_prefix(raw, "--") {
-        let long = long.to_str().unwrap_or("");
-        let (name, inline) = long
-            .split_once('=')
-            .map_or((long, false), |(name, _)| (name, true));
-        let Some((flag, false)) = lookup.get(name).copied() else {
-            return 0;
-        };
-        if flag.variadic && flag.value_arity == ValueArity::Required {
-            let mut taken = 0;
-            while let Some(next) = argv.get(index + 1 + taken) {
-                let first = !inline && taken == 0;
-                let accepted = next != "--"
-                    && (!flag_shaped(next)
-                        || (first && (flag.allow_hyphen_values || !known_spelling(next, lookup))));
-                if !accepted {
-                    break;
-                }
-                taken += 1;
-            }
-            taken
-        } else if inline {
-            0
-        } else if flag.value_arity == ValueArity::Required {
-            1
-        } else {
-            usize::from(
-                !flag.expects_value()
-                    && flag.separate_value
-                    && next.is_some_and(|next| {
-                        ["true", "false", "1", "0"]
-                            .iter()
-                            .any(|literal| next == literal)
-                    }),
-            )
-        }
-    } else if flag_shaped(raw) {
-        let chars = raw.to_str().unwrap_or("-");
-        for (offset, c) in chars[1..].char_indices() {
-            // A negated spelling sets `false` and takes nothing.
-            if let Some((flag, false)) = lookup.get(&c.to_string()).copied()
-                && flag.expects_value()
-            {
-                return usize::from(
-                    offset + c.len_utf8() == chars.len() - 1
-                        && flag.value_arity == ValueArity::Required,
-                );
-            }
-        }
+    if long && flag.variadic && flag.value_arity == ValueArity::Required {
+        argv[index + 1..]
+            .iter()
+            .enumerate()
+            .take_while(|(n, token)| {
+                variadic_value(flag, token, inline.is_none() && *n == 0, lookup, globals)
+            })
+            .count()
+    } else if inline.is_some() {
         0
+    } else if flag.value_arity == ValueArity::Required {
+        usize::from(next.is_some_and(|next| accepts_separate_value(flag, next)))
     } else {
-        0
+        usize::from(
+            long && !flag.expects_value()
+                && flag.separate_value
+                && next.is_some_and(|next| {
+                    ["true", "false", "1", "0"]
+                        .iter()
+                        .any(|literal| next == literal)
+                }),
+        )
     }
 }
 /// Mark the dash-prefixed tokens that a preceding hyphen-value flag owns.
@@ -417,55 +464,30 @@ pub fn hyphen_operands_with_lookup(
     argv: &[OsString],
     lookup: &BTreeMap<String, (&InputSchema, bool)>,
 ) -> Vec<bool> {
+    hyphen_operands_with_globals(argv, lookup, &[])
+}
+
+/// Mark owned operands with the current host's built-ins in scope.
+pub fn hyphen_operands_with_globals(
+    argv: &[OsString],
+    lookup: &BTreeMap<String, (&InputSchema, bool)>,
+    globals: &[crate::command::GlobalFlag<'_>],
+) -> Vec<bool> {
     let mut owned = vec![false; argv.len()];
-    if !lookup.values().any(|(flag, _)| flag.allow_hyphen_values) {
-        return owned;
-    }
-    // The parser takes the next token for these flags only.
-    let hyphen_value =
-        |flag: &InputSchema| flag.allow_hyphen_values && flag.value_arity == ValueArity::Required;
     let mut index = 0;
     while let Some(raw) = argv.get(index) {
         if raw == "--" {
             break;
         }
-        // The first value of a variadic flag may be shaped like a flag. It is
-        // a value, so it takes nothing itself.
-        let mut value_follows = false;
-        let takes_next = if let Some(long) = os_strip_prefix(raw, "--") {
-            let flag = long
-                .to_str()
-                .filter(|long| !long.contains('='))
-                .and_then(|name| lookup.get(name))
-                .and_then(|(flag, negated)| (!negated).then_some(*flag));
-            value_follows =
-                flag.is_some_and(|flag| flag.variadic) && following_values(argv, index, lookup) > 0;
-            flag.is_some_and(hyphen_value)
-        } else if flag_shaped(raw) {
-            let chars = raw.to_str().unwrap_or("-");
-            let mut takes = false;
-            for (offset, c) in chars[1..].char_indices() {
-                if let Some((flag, false)) = lookup.get(&c.to_string()).copied()
-                    && flag.expects_value()
-                {
-                    takes = hyphen_value(flag) && offset + c.len_utf8() == chars.len() - 1;
-                    break;
-                }
-            }
-            takes
-        } else {
-            false
-        };
-        if takes_next
-            && let Some(next) = argv.get(index + 1)
-            && next != "--"
+        let taken = following_values_with_globals(argv, index, lookup, globals);
+        if taken > 0
+            && let Some((flag, false, None)) = match_flag(raw, lookup)
+            && flag.allow_hyphen_values
+            && flag.value_arity == ValueArity::Required
         {
-            owned[index + 1] = flag_shaped(next);
-            index += 1;
-        } else if value_follows {
-            index += 1;
+            owned[index + 1] = flag_shaped(&argv[index + 1]);
         }
-        index += 1;
+        index += 1 + taken;
     }
     owned
 }
@@ -511,13 +533,8 @@ pub fn parse_os(
     let mut i = 0;
     // The value a flag takes from the following token, if that token may be one.
     let separate = |index: usize, flag: &InputSchema| -> Option<&OsString> {
-        match tokens.get(index)? {
-            Token::Positional(value) => Some(value),
-            Token::Separator => None,
-            Token::LongFlag { .. } | Token::ShortFlags(_) => {
-                flag.allow_hyphen_values.then(|| &argv[index])
-            }
-        }
+        let raw = argv.get(index)?;
+        accepts_separate_value(flag, raw).then_some(raw)
     };
     while let Some(token) = tokens.get(i) {
         match token {
@@ -545,18 +562,11 @@ pub fn parse_os(
                 } else if flag.value_arity == ValueArity::Optional && value.is_none() {
                     vec![Occurrence::MissingValue]
                 } else if !flag.expects_value() {
-                    let following = match tokens.get(i + 1) {
-                        Some(Token::Positional(next))
-                            if value.is_none()
-                                && flag.separate_value
-                                && ["true", "false", "1", "0"]
-                                    .iter()
-                                    .any(|literal| next == literal) =>
-                        {
-                            i += 1;
-                            Some(next)
-                        }
-                        _ => None,
+                    let following = if following_values(argv, i, &lookup) == 1 {
+                        i += 1;
+                        argv.get(i)
+                    } else {
+                        None
                     };
                     if let Some(value) = value.as_ref().or(following) {
                         decode_os_token(flag, value)?
@@ -570,27 +580,9 @@ pub fn parse_os(
                     if let Some(value) = value {
                         occurrences.extend(decode_os_token(flag, value)?);
                     }
-                    let mut taken = 0;
-                    while let Some(next) = tokens.get(i + 1) {
-                        let first = value.is_none() && taken == 0;
-                        let accepted = match next {
-                            Token::Separator => false,
-                            Token::Positional(_) => true,
-                            _ if !first => false,
-                            _ if flag.allow_hyphen_values => true,
-                            Token::LongFlag { name, .. } => {
-                                name != "help" && !lookup.contains_key(name)
-                            }
-                            Token::ShortFlags(chars) => chars
-                                .to_str()
-                                .and_then(|chars| chars.chars().next())
-                                .is_none_or(|c| c != 'h' && !lookup.contains_key(&c.to_string())),
-                        };
-                        if !accepted {
-                            break;
-                        }
+                    let taken = following_values(argv, i, &lookup);
+                    for _ in 0..taken {
                         i += 1;
-                        taken += 1;
                         occurrences.extend(decode_os_token(flag, &argv[i])?);
                     }
                     if value.is_none() && taken == 0 {
@@ -610,12 +602,7 @@ pub fn parse_os(
                 i += 1;
             }
             Token::ShortFlags(chars) => {
-                let valid = chars.to_str().unwrap_or_else(|| {
-                    let end = std::str::from_utf8(chars.as_encoded_bytes())
-                        .unwrap_err()
-                        .valid_up_to();
-                    std::str::from_utf8(&chars.as_encoded_bytes()[..end]).expect("valid prefix")
-                });
+                let valid = valid_prefix(chars);
                 if valid.is_empty() {
                     text(chars)?;
                 }

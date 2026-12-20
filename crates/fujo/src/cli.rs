@@ -489,7 +489,7 @@ impl Cli {
         let globals = self.schema.global_flags();
         let owned = |flags: &[InputSchema]| {
             let lookup = parse::effective_flag_lookup(flags, options, &globals);
-            parse::hyphen_operands_with_lookup(argv, &lookup)
+            parse::hyphen_operands_with_globals(argv, &lookup, &globals)
         };
         // Config extraction also depends on operand ownership. Probe each
         // effective scope independently, and accept only a self-consistent route.
@@ -1399,7 +1399,7 @@ fn command_index(
     globals: &[fujo_core::command::GlobalFlag<'_>],
 ) -> Option<usize> {
     let lookup = parse::effective_flag_lookup(flags, options, globals);
-    let owned = parse::hyphen_operands_with_lookup(&args.tokens, &lookup);
+    let owned = parse::hyphen_operands_with_globals(&args.tokens, &lookup, globals);
     let mut i = 0;
     while let Some(raw) = args.tokens.get(i) {
         if owned[i] {
@@ -1412,7 +1412,7 @@ fn command_index(
         if !raw.as_encoded_bytes().starts_with(b"-") || raw == "-" {
             return Some(i);
         }
-        i += 1 + parse::following_values(&args.tokens, i, &lookup);
+        i += 1 + parse::following_values_with_globals(&args.tokens, i, &lookup, globals);
     }
     None
 }

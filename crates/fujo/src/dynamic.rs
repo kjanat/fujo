@@ -65,6 +65,7 @@ struct Reached {
 struct Position<'a> {
     schema: &'a CommandSchema,
     lookup: Lookup<'a>,
+    globals: Vec<fujo_core::command::GlobalFlag<'a>>,
     positionals: Vec<&'a InputSchema>,
     positional: usize,
     after_separator: bool,
@@ -87,11 +88,12 @@ impl Position<'_> {
             return true;
         };
         if self.run.is_empty() {
-            return value != "--" && (!shaped(value) || flag.allow_hyphen_values);
+            return parse::accepts_separate_value(flag, value.as_ref());
         }
         let mut argv = self.run.clone();
         argv.push(value.into());
-        parse::following_values(&argv, 0, &self.lookup) == self.run.len()
+        parse::following_values_with_globals(&argv, 0, &self.lookup, &self.globals)
+            == self.run.len()
     }
 }
 /// The flag a token spells and the value written in the same token.
@@ -99,22 +101,11 @@ fn match_flag<'a, 't>(
     token: &'t str,
     lookup: &Lookup<'a>,
 ) -> Option<(&'a InputSchema, bool, Option<&'t str>)> {
-    if let Some(long) = token.strip_prefix("--") {
-        let (name, inline) = long
-            .split_once('=')
-            .map_or((long, None), |(name, value)| (name, Some(value)));
-        let (flag, negated) = lookup.get(name).copied()?;
-        return Some((flag, negated, inline));
-    }
-    let chars = &token[1..];
-    for (offset, c) in chars.char_indices() {
-        let (flag, negated) = lookup.get(&c.to_string()).copied()?;
-        let end = offset + c.len_utf8();
-        if flag.expects_value() || end == chars.len() {
-            return Some((flag, negated, (end < chars.len()).then(|| &chars[end..])));
-        }
-    }
-    None
+    let (flag, negated, inline) = parse::match_flag(token.as_ref(), lookup)?;
+    let value = inline
+        .as_ref()
+        .map(|value| &token[token.len() - value.as_encoded_bytes().len()..]);
+    Some((flag, negated, value))
 }
 impl Cli {
     /// Answer a `__complete` request. `request` holds the arguments after
@@ -408,7 +399,7 @@ impl Cli {
 /// Walk the words before the cursor. `None` means they do not parse, so the
 /// static script should answer.
 fn position<'a>(
-    program: &ProgramSchema,
+    program: &'a ProgramSchema,
     schema: &'a CommandSchema,
     tokens: &[String],
     cursor: Option<&str>,
@@ -416,7 +407,8 @@ fn position<'a>(
 ) -> Option<Position<'a>> {
     let lookup = parse::effective_flag_lookup(&schema.flags, options, &program.global_flags());
     let raw: Vec<OsString> = tokens.iter().map(OsString::from).collect();
-    let owned = parse::hyphen_operands_with_lookup(&raw, &lookup);
+    let globals = program.global_flags();
+    let owned = parse::hyphen_operands_with_globals(&raw, &lookup, &globals);
     let mut position = Position {
         schema,
         positionals: schema
@@ -430,6 +422,7 @@ fn position<'a>(
         run: vec![],
         active: BTreeMap::new(),
         lookup,
+        globals: globals.clone(),
     };
     let builtins: Vec<&str> = program
         .global_flags()
@@ -469,8 +462,7 @@ fn position<'a>(
             return None;
         }
         // A required flag counts its value even when the word is still missing.
-        let taken =
-            parse::following_values(&raw, index, &position.lookup).min(tokens.len() - index - 1);
+        let taken = parse::following_values_with_globals(&raw, index, &position.lookup, &globals);
         if !token.starts_with("--") {
             for c in token[1..].chars() {
                 match position.lookup.get(&c.to_string()) {
