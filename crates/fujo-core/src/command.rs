@@ -442,25 +442,38 @@ impl Constraint {
             ConstraintKind::AllOrNone => format!("Supply all or none of {}", labels.join(", ")),
         }
     }
+    /// Whether a rule is already violated, even if every unknown input could
+    /// take either state. `None` means the input's presence is not yet known.
+    pub fn definitely_violated(&self, supplied: impl Fn(&InputRef) -> Option<bool>) -> bool {
+        self.violation_code(supplied).is_some()
+    }
+
+    fn violation_code(&self, supplied: impl Fn(&InputRef) -> Option<bool>) -> Option<&'static str> {
+        let states: Vec<_> = self.inputs.iter().map(supplied).collect();
+        let active = states.iter().filter(|state| **state == Some(true)).count();
+        let unknown = states.iter().filter(|state| state.is_none()).count();
+        match self.kind {
+            ConstraintKind::Conflicts if active == 2 => Some("CONFLICTING_FLAGS"),
+            ConstraintKind::Requires if states.as_slice() == [Some(true), Some(false)] => {
+                Some("MISSING_DEPENDENT_FLAG")
+            }
+            ConstraintKind::ExactlyOne if active > 1 || (active == 0 && unknown == 0) => {
+                Some("EXACTLY_ONE_REQUIRED")
+            }
+            ConstraintKind::AtMostOne if active > 1 => Some("CONFLICTING_FLAGS"),
+            ConstraintKind::AllOrNone if active > 0 && states.contains(&Some(false)) => {
+                Some("INCOMPLETE_INPUT_GROUP")
+            }
+            _ => None,
+        }
+    }
+
     /// The error for the inputs that were supplied, if they break the rule.
     pub fn check(&self, supplied: impl Fn(&InputRef) -> bool) -> Result<()> {
-        let active: Vec<_> = self.inputs.iter().filter(|input| supplied(input)).collect();
-        let code = match self.kind {
-            ConstraintKind::Conflicts if active.len() == 2 => "CONFLICTING_FLAGS",
-            ConstraintKind::Requires
-                if active.len() == 1 && self.inputs.first() == active.first().copied() =>
-            {
-                "MISSING_DEPENDENT_FLAG"
-            }
-            ConstraintKind::ExactlyOne if active.len() != 1 => "EXACTLY_ONE_REQUIRED",
-            ConstraintKind::AtMostOne if active.len() > 1 => "CONFLICTING_FLAGS",
-            ConstraintKind::AllOrNone
-                if !active.is_empty() && active.len() != self.inputs.len() =>
-            {
-                "INCOMPLETE_INPUT_GROUP"
-            }
-            _ => return Ok(()),
+        let Some(code) = self.violation_code(|input| Some(supplied(input))) else {
+            return Ok(());
         };
+        let active: Vec<_> = self.inputs.iter().filter(|input| supplied(input)).collect();
         Err(CliError::new(code, self.describe())
             .details(serde_json::json!({ "constraint": self, "supplied": active })))
     }

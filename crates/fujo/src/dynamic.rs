@@ -76,7 +76,8 @@ struct Position<'a> {
     /// change what it takes next. Any other pending flag takes one value.
     run: Vec<OsString>,
     /// Flags typed so far and whether they are switched on.
-    active: BTreeMap<String, bool>,
+    active: BTreeMap<String, Option<bool>>,
+    active_args: BTreeSet<String>,
 }
 fn shaped(token: &str) -> bool {
     token.starts_with('-') && token != "-"
@@ -421,6 +422,7 @@ fn position<'a>(
         pending: None,
         run: vec![],
         active: BTreeMap::new(),
+        active_args: BTreeSet::new(),
         lookup,
         globals: globals.clone(),
     };
@@ -445,6 +447,15 @@ fn position<'a>(
             {
                 return None;
             }
+            if let Some(argument) = position.positionals.get(position.positional).or_else(|| {
+                position
+                    .positionals
+                    .last()
+                    .filter(|argument| argument.variadic)
+            }) && !(token == "-" && argument.stdin.is_some_and(|stdin| stdin.reads_dash()))
+            {
+                position.active_args.insert(argument.name.clone());
+            }
             position.positional += 1;
             index += 1;
             continue;
@@ -464,17 +475,27 @@ fn position<'a>(
         // A required flag counts its value even when the word is still missing.
         let taken = parse::following_values_with_globals(&raw, index, &position.lookup, &globals);
         if !token.starts_with("--") {
-            for c in token[1..].chars() {
-                match position.lookup.get(&c.to_string()) {
-                    Some((grouped, negated)) if !grouped.expects_value() => {
-                        record(&mut position.active, grouped, *negated, None);
-                    }
-                    _ => break,
+            let chars = &token[1..];
+            for (offset, c) in chars.char_indices() {
+                let (grouped, negated) = position.lookup.get(&c.to_string()).copied()?;
+                if offset + c.len_utf8() == chars.len() || (!negated && grouped.expects_value()) {
+                    break;
                 }
+                record(&mut position.active, grouped, negated, None, false);
             }
         }
-        let separate = (!flag.expects_value() && taken == 1).then(|| tokens[index + 1].as_str());
-        record(&mut position.active, flag, negated, inline.or(separate));
+        let separate = (taken == 1 && inline.is_none()).then(|| tokens[index + 1].as_str());
+        let missing = flag.value_arity == crate::schema::ValueArity::Required
+            && !negated
+            && inline.is_none()
+            && taken == 0;
+        record(
+            &mut position.active,
+            flag,
+            negated,
+            inline.or(separate),
+            missing,
+        );
         let last = index + taken + 1 == tokens.len();
         // Only the long form of a variadic flag takes more than one value.
         let run = flag.variadic && token.starts_with("--");
@@ -495,26 +516,38 @@ fn position<'a>(
     Some(position)
 }
 fn record(
-    active: &mut BTreeMap<String, bool>,
+    active: &mut BTreeMap<String, Option<bool>>,
     flag: &InputSchema,
     negated: bool,
     value: Option<&str>,
+    missing: bool,
 ) {
-    if flag.duplicate == crate::schema::DuplicatePolicy::First && active.contains_key(&flag.name) {
-        return;
-    }
-    let on = match value {
-        Some(value) if flag.kind == crate::schema::Kind::Boolean => match value {
-            "true" | "1" => true,
-            "false" | "0" => false,
-            _ => return,
-        },
-        // A bare boolean may stand for `false`.
-        _ => {
-            !negated
-                && (flag.kind != crate::schema::Kind::Boolean
-                    || flag.implicit_value() != Some(&serde_json::Value::Bool(false)))
+    use crate::schema::{DuplicatePolicy, Kind};
+    if active.contains_key(&flag.name) && !flag.collection() && flag.kind != Kind::Count {
+        match flag.duplicate {
+            DuplicatePolicy::First => return,
+            DuplicatePolicy::Error => {
+                active.insert(flag.name.clone(), None);
+                return;
+            }
+            DuplicatePolicy::Last => {}
         }
+    }
+    let on = if missing || (value == Some("-") && flag.stdin.is_some_and(|s| s.reads_dash())) {
+        None
+    } else if negated {
+        Some(false)
+    } else if flag.kind == Kind::Boolean {
+        match value {
+            Some("true" | "1") => Some(true),
+            Some("false" | "0") => Some(false),
+            Some(_) => None,
+            None => flag
+                .implicit_value()
+                .map_or(Some(true), serde_json::Value::as_bool),
+        }
+    } else {
+        Some(true)
     };
     active.insert(flag.name.clone(), on);
 }
@@ -525,20 +558,23 @@ fn blocked(position: &Position<'_>) -> BTreeSet<String> {
         return blocked;
     }
     let supplied = |input: &crate::schema::InputRef| match input.surface {
-        Surface::Flag => position.active.get(&input.name) == Some(&true),
-        Surface::Arg => position
-            .positionals
-            .iter()
-            .take(position.positional)
-            .any(|argument| argument.name == input.name),
+        Surface::Flag => position.active.get(&input.name).copied().flatten(),
+        Surface::Arg => position.active_args.contains(&input.name).then_some(true),
     };
     for rule in &position.schema.constraints {
-        if !rule.excludes_other_inputs() {
-            continue;
-        }
-        let active: Vec<_> = rule.inputs.iter().filter(|input| supplied(input)).collect();
         for input in &rule.inputs {
-            if input.surface == Surface::Flag && active.iter().any(|member| *member != input) {
+            // An untyped or currently off input could still be supplied later
+            // by the user or another source. Only already active peers are
+            // definite for the purpose of proposing an additional flag.
+            if input.surface == Surface::Flag
+                && rule.definitely_violated(|member| {
+                    if member == input || supplied(member) == Some(true) {
+                        Some(true)
+                    } else {
+                        None
+                    }
+                })
+            {
                 blocked.insert(input.name.clone());
             }
         }
