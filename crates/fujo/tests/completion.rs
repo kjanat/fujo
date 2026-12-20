@@ -2750,3 +2750,26 @@ fn sibling_flag_arity_does_not_change_routing_or_dynamic_completion() {
         }
     }
 }
+
+#[test]
+fn released_help_is_an_unknown_variadic_operand_in_runtime_and_completion() {
+    use fujo::{Cli, Command, RunOptions, flag, value};
+    let items = flag::array("items", value::string())
+        .variadic()
+        .complete(fixed(&["--help", "-h", "plain"]));
+    let app = Cli::new("demo")
+        .builtins(fujo::Builtins::none())
+        .command(Command::new("take").flag(items.clone()).action(|_| Ok(())));
+    for word in ["--help", "-h"] {
+        let run = app.execute(["take", "--items", word], RunOptions::default());
+        assert!(run.success(), "{:?}", run.error);
+        assert_eq!(
+            run.resolved.unwrap().get(&items).unwrap(),
+            vec![word.to_owned()]
+        );
+    }
+    assert_eq!(
+        ask(&app, &[], &["take", "--items", ""]),
+        (0, list(&["--help", "-h", "plain"]))
+    );
+}
