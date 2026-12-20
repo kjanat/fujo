@@ -277,3 +277,32 @@ fn effective_schema_agrees_with_runtime_on_inherited_flags() {
         .success()
     );
 }
+
+#[test]
+fn re_registered_global_still_conflicts_with_an_independent_descendant() {
+    let global = flag::string("mode");
+    let app = Cli::new("demo").flag(global.clone()).command(
+        Command::new("group").flag(global.clone()).command(
+            Command::new("middle").flag(global).command(
+                Command::new("leaf")
+                    .flag(flag::string("mode"))
+                    .action(|_| panic!("conflicting declarations must not execute")),
+            ),
+        ),
+    );
+    let core = app.schema().validate().unwrap_err();
+    let runtime = app.validate().unwrap_err();
+    for error in [core, runtime] {
+        assert_eq!(error.code, "INVALID_SCHEMA");
+        assert!(error.message.contains("mode"), "{error:?}");
+        assert!(
+            error.message.contains("conflicting declarations"),
+            "{error:?}"
+        );
+    }
+    let result = app.execute(
+        ["group", "middle", "leaf", "--mode=safe"],
+        RunOptions::default(),
+    );
+    assert_eq!(result.error.unwrap().code, "INVALID_SCHEMA");
+}

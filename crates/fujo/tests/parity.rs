@@ -1911,6 +1911,53 @@ fn short_help_keeps_an_enabled_show_advanced_setting() {
 }
 
 #[test]
+fn public_and_runtime_root_help_agree_in_every_program_shape() {
+    for (default, named) in [(false, true), (true, false), (true, true)] {
+        let global = flag::boolean("globalFlag");
+        let mut app = Cli::new("tool")
+            .flag(global.clone())
+            .flag(flag::boolean("trace").advanced());
+        if default {
+            app = app.default(
+                Command::new("tool")
+                    .describe("Default description")
+                    .flag(global)
+                    .flag(flag::boolean("defaultOnly"))
+                    .flag(flag::boolean("defaultTrace").advanced())
+                    .action(|_| Ok(())),
+            );
+        }
+        if named {
+            app = app.command(
+                Command::new("run")
+                    .flag(flag::boolean("namedOnly"))
+                    .action(|_| Ok(())),
+            );
+        }
+        for (option, advanced) in [("-h", false), ("--help", false), ("--help=all", true)] {
+            let direct = fujo::help::root_help(
+                app.schema(),
+                &HelpOptions::default().show_advanced(advanced),
+            );
+            let runtime = app.execute([option], RunOptions::default());
+            assert!(runtime.success(), "{runtime:?}");
+            assert_eq!(direct, runtime.stdout, "{default} {named} {option}");
+            assert_eq!(direct.matches("--global-flag").count(), 1, "{direct}");
+            assert_eq!(direct.contains("--trace"), advanced, "{direct}");
+            assert_eq!(direct.contains("--default-only"), default, "{direct}");
+            assert_eq!(
+                direct.contains("--default-trace"),
+                default && advanced,
+                "{direct}"
+            );
+            assert_eq!(direct.contains("Default description"), default, "{direct}");
+            assert_eq!(direct.contains("Commands:"), named, "{direct}");
+            assert!(!direct.contains("--named-only"), "{direct}");
+        }
+    }
+}
+
+#[test]
 fn root_help_lists_global_flags_without_a_default_command() {
     let app = Cli::new("tool")
         .flag(

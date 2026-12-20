@@ -1139,6 +1139,63 @@ fn abbreviated_options_respect_exact_names_and_command_scope() {
     }
 }
 
+#[test]
+#[cfg(feature = "shell-tests")]
+fn standalone_completions_preserve_shared_globals_at_root_and_descendants() {
+    use fujo_core::command::{CommandSchema, ProgramSchema};
+
+    // Exercise the standalone generator used by external parsers, without
+    // using Cli to resolve the declarations or a dynamic completion callback.
+    let global = flag::enumeration("globalMode", ["shared"]).into_schema();
+    let propagated = flag::enumeration("parentMode", ["propagated"])
+        .propagate()
+        .into_schema();
+    let program = ProgramSchema::new("demo")
+        .flag(global.clone())
+        .default(CommandSchema::new("default").flag(global.clone()))
+        .command(
+            CommandSchema::new("group")
+                .flag(global.clone())
+                .flag(propagated.clone())
+                .flag(flag::boolean("localOnly").into_schema())
+                .command(
+                    CommandSchema::new("middle")
+                        .flag(global.clone())
+                        .flag(propagated)
+                        .command(CommandSchema::new("leaf")),
+                ),
+        );
+    program.validate().unwrap();
+
+    let cases: &[&[&str]] = &[
+        &["demo", "--global-m"],
+        &["demo", "--global-mode", "s"],
+        &["demo", "group", "middle", "leaf", "--global-m"],
+        &["demo", "group", "middle", "leaf", "--global-mode", "s"],
+        &["demo", "group", "middle", "leaf", "--parent-m"],
+        &["demo", "group", "middle", "leaf", "--parent-mode", "p"],
+        &["demo", "group", "middle", "leaf", "--local-o"],
+    ];
+    let expected = [
+        list(&["--global-mode"]),
+        list(&["shared"]),
+        list(&["--global-mode"]),
+        list(&["shared"]),
+        list(&["--parent-mode"]),
+        list(&["propagated"]),
+    ];
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        let actual =
+            completion_script_results(shell, cases, fujo_complete::generate(&program, shell));
+        assert_eq!(&actual[..expected.len()], &expected, "{shell:?}");
+        let local = &actual[expected.len()];
+        assert!(
+            local.is_empty() || (shell == Shell::PowerShell && local == &["--local-o"]),
+            "{shell:?}: {local:?}"
+        );
+    }
+}
+
 // --- Dynamic completion
 
 fn request(mode: &[&str], words: &[&str]) -> Vec<std::ffi::OsString> {
