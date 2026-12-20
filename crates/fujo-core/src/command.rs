@@ -265,6 +265,22 @@ impl ProgramSchema {
         self.default = Some(command);
         self
     }
+    /// Application inputs are inherited at every command depth.
+    pub fn inherited_flags(&self) -> Vec<InputSchema> {
+        self.flags
+            .iter()
+            .cloned()
+            .map(InputSchema::propagated)
+            .collect()
+    }
+    /// Effective command at the root, including the default command when declared.
+    pub fn root_command(&self) -> CommandSchema {
+        let root = self
+            .default
+            .clone()
+            .unwrap_or_else(|| CommandSchema::new(&self.name).describe(&self.description));
+        with_flags(root, &self.inherited_flags())
+    }
     pub fn validate(&self) -> Result<()> {
         if let Some(prefix) = &self.env_prefix {
             crate::schema::validate_env_prefix(prefix)?;
@@ -289,19 +305,12 @@ impl ProgramSchema {
                 format!("Version alias {version_short} conflicts with a built-in flag"),
             ));
         }
-        let root = CommandSchema::new(&self.name);
-        let root = with_flags(root, &self.flags);
-        root.validate()?;
-        if let Some(default) = &self.default {
-            with_flags(default.clone(), &self.flags).validate()?;
+        let mut tree = CommandSchema::new(&self.name);
+        tree.flags = self.inherited_flags();
+        tree.validate()?;
+        if self.default.is_some() {
+            self.root_command().validate()?;
         }
-        let mut tree = root;
-        tree.flags = self
-            .flags
-            .iter()
-            .cloned()
-            .map(InputSchema::propagated)
-            .collect();
         tree.commands = self.commands.clone();
         tree.validate()
     }
@@ -551,6 +560,14 @@ impl CommandSchema {
         self
     }
 
+    /// Inputs of this effective command inherited by its children.
+    pub fn inherited_flags(&self) -> Vec<InputSchema> {
+        self.flags
+            .iter()
+            .filter(|flag| flag.propagate)
+            .cloned()
+            .collect()
+    }
     pub fn validate(&self) -> Result<()> {
         if self.name.is_empty() || self.name.chars().any(char::is_whitespace) {
             return Err(CliError::new(
@@ -731,8 +748,7 @@ impl CommandSchema {
                     ));
                 }
             }
-            let propagated: Vec<_> = self.flags.iter().filter(|f| f.propagate).cloned().collect();
-            with_flags(command.clone(), &propagated).validate()?;
+            with_flags(command.clone(), &self.inherited_flags()).validate()?;
         }
         Ok(())
     }

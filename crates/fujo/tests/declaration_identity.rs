@@ -210,3 +210,99 @@ fn modified_defaults_and_positional_choices_conflict() {
         .unwrap();
     assert_eq!(error.code, "INVALID_SCHEMA");
 }
+
+#[test]
+fn effective_schema_agrees_with_runtime_on_inherited_flags() {
+    let global = flag::boolean("verbose");
+    let local = flag::boolean("parentOnly");
+    let shared = flag::boolean("shared").propagate();
+    let app = Cli::new("demo")
+        .flag(global.clone())
+        .default(
+            Command::new("default")
+                .flag(global.clone())
+                .action(|_| Ok(())),
+        )
+        .command(
+            Command::new("group")
+                .flag(local)
+                .flag(global.clone())
+                .flag(shared.clone())
+                .command(
+                    Command::new("middle")
+                        .flag(global.clone())
+                        .flag(shared.clone())
+                        .command(Command::new("run").action(|_| Ok(()))),
+                ),
+        );
+    let root = app.schema().root_command();
+    assert_eq!(root.flags.len(), 1);
+    assert!(root.flags[0].propagate);
+    let core = fujo_core::command::with_flags;
+    let parent = core(
+        app.schema().commands[0].clone(),
+        &app.schema().inherited_flags(),
+    );
+    let middle = core(parent.commands[0].clone(), &parent.inherited_flags());
+    let leaf = core(middle.commands[0].clone(), &middle.inherited_flags());
+    let names = |schema: &fujo_core::command::CommandSchema| {
+        schema
+            .flags
+            .iter()
+            .map(|f| f.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&leaf), ["verbose", "shared"]);
+    let fujo::cli::Inspection::CommandHelp { schema, .. } =
+        app.inspect(["group", "middle", "run", "--help"], RunOptions::default())
+    else {
+        panic!(
+            "expected command help inspection: {:?}",
+            app.inspect(["group", "middle", "run", "--help"], RunOptions::default())
+        );
+    };
+    assert_eq!(names(&schema), names(&leaf));
+    assert!(
+        app.execute(
+            ["group", "middle", "run", "--verbose", "--shared"],
+            RunOptions::default()
+        )
+        .success()
+    );
+    assert!(
+        !app.execute(
+            ["group", "middle", "run", "--parent-only"],
+            RunOptions::default()
+        )
+        .success()
+    );
+}
+
+#[test]
+fn re_registered_global_still_conflicts_with_an_independent_descendant() {
+    let global = flag::string("mode");
+    let app = Cli::new("demo").flag(global.clone()).command(
+        Command::new("group").flag(global.clone()).command(
+            Command::new("middle").flag(global).command(
+                Command::new("leaf")
+                    .flag(flag::string("mode"))
+                    .action(|_| panic!("conflicting declarations must not execute")),
+            ),
+        ),
+    );
+    let core = app.schema().validate().unwrap_err();
+    let runtime = app.validate().unwrap_err();
+    for error in [core, runtime] {
+        assert_eq!(error.code, "INVALID_SCHEMA");
+        assert!(error.message.contains("mode"), "{error:?}");
+        assert!(
+            error.message.contains("conflicting declarations"),
+            "{error:?}"
+        );
+    }
+    let result = app.execute(
+        ["group", "middle", "leaf", "--mode=safe"],
+        RunOptions::default(),
+    );
+    assert_eq!(result.error.unwrap().code, "INVALID_SCHEMA");
+}
