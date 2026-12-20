@@ -549,6 +549,11 @@ fn record(
     } else {
         Some(true)
     };
+    // Collection occurrences accumulate. A later unknown value cannot undo
+    // the presence established by an earlier concrete element.
+    if flag.collection() && active.get(&flag.name) == Some(&Some(true)) {
+        return;
+    }
     active.insert(flag.name.clone(), on);
 }
 /// Flags that a constraint rules out given the inputs typed so far.

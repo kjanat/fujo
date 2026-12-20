@@ -1282,6 +1282,27 @@ fn constraints_do_not_treat_missing_or_off_inputs_as_known_active() {
 }
 
 #[test]
+fn accumulating_collection_constraints_keep_known_activity_across_stdin() {
+    use fujo::command::Constraint;
+    let items = flag::array("items", fujo::value::string()).stdin();
+    let other = flag::boolean("other");
+    let app = cli("demo").completions().command(
+        command("run")
+            .flag(items.clone())
+            .flag(other.clone())
+            .constrain(Constraint::conflicts(&items, &other)),
+    );
+    let blocked = |words: &[&str]| ask(&app, &["--blocked-flags"], words);
+    assert_eq!(blocked(&["run", "--items", "-"]), (0, vec![]));
+    for words in [
+        ["run", "--items", "foo", "--items", "-"],
+        ["run", "--items", "-", "--items", "foo"],
+    ] {
+        assert_eq!(blocked(&words), (0, list(&["other"])), "{words:?}");
+    }
+}
+
+#[test]
 fn the_complete_protocol_drops_flags_a_constraint_rules_out() {
     let app = repo::app();
     let (code, flags) = ask(&app, &[], &["switch", "--create", "-"]);
