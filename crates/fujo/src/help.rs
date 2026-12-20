@@ -229,8 +229,16 @@ pub fn root_help(program: &ProgramSchema, options: &HelpOptions) -> String {
     );
     let flags = ordered_flags(&program.flags, options);
     let spellings = Spellings::of(&program.flags, Some(program), options);
-    let rows = flag_rows(&spellings, &flags, options);
-    globals(&mut text, program, options.width, rows);
+    let mut global_rows = vec![];
+    for (group, members) in groups(&flags, &program.flags, Some(program), options) {
+        let rows = flag_rows(&spellings, &members, options);
+        if let Some(group) = group {
+            entries(&mut text, &format!("{group} options"), rows, options.width);
+        } else {
+            global_rows = rows;
+        }
+    }
+    globals(&mut text, program, options.width, global_rows);
     if program.builtins.help {
         entries(
             &mut text,

@@ -1936,6 +1936,37 @@ fn root_help_lists_global_flags_without_a_default_command() {
 }
 
 #[test]
+fn root_help_renders_groups_and_keeps_ungrouped_flags_with_builtin_options() {
+    let app = Cli::new("tool")
+        .flag(flag::string("proxy").group("Network"))
+        .flag(flag::string("color").group("Display"))
+        .flag(flag::string("profile"))
+        .command(Command::new("build"));
+    let help = app.execute(["--help"], RunOptions::default()).stdout;
+    let (grouped, global) = help.split_once("\nGlobal options:\n").unwrap();
+    let (network, display) = grouped.split_once("\nDisplay options:\n").unwrap();
+    assert!(network.contains("\nNetwork options:\n  --proxy"), "{help}");
+    assert!(display.starts_with("  --color"), "{help}");
+    assert!(
+        global.contains("--profile") && global.contains("-h, --help"),
+        "{help}"
+    );
+    assert!(
+        !global.contains("--proxy") && !global.contains("--color"),
+        "{help}"
+    );
+
+    let help = app
+        .help(HelpOptions::default().group_order(["Display", "Network"]))
+        .execute(["--help"], RunOptions::default())
+        .stdout;
+    assert!(
+        help.find("\nDisplay options:\n").unwrap() < help.find("\nNetwork options:\n").unwrap(),
+        "{help}"
+    );
+}
+
+#[test]
 fn root_help_for_a_default_schema_includes_global_flags_once() {
     let color = flag::string("color");
     let app = Cli::new("tool")
