@@ -285,7 +285,8 @@ impl ProgramSchema {
         if let Some(prefix) = &self.env_prefix {
             crate::schema::validate_env_prefix(prefix)?;
         }
-        if let Some(alias) = &self.version_alias
+        if self.version.is_some()
+            && let Some(alias) = &self.version_alias
             && (alias.chars().count() != 2 || !alias.starts_with('-') || alias == "--")
         {
             return Err(CliError::new(
@@ -305,14 +306,33 @@ impl ProgramSchema {
                 format!("Version alias {version_short} conflicts with a built-in flag"),
             ));
         }
-        let mut tree = CommandSchema::new(&self.name);
-        tree.flags = self.inherited_flags();
-        tree.validate()?;
-        if self.default.is_some() {
-            self.root_command().validate()?;
+        let globals = self.global_flags();
+        let reserved: Vec<_> = globals
+            .iter()
+            .flat_map(|flag| std::iter::once(flag.long).chain(flag.short))
+            .map(|name| name.trim_start_matches('-'))
+            .collect();
+        let mut root = CommandSchema::new(&self.name);
+        root.flags = self.inherited_flags();
+        root.validate_with_reserved(&reserved)?;
+        let mut names = HashSet::new();
+        for command in &self.commands {
+            for name in std::iter::once(&command.name).chain(&command.aliases) {
+                if !names.insert(name)
+                    || (self.completions && matches!(name.as_str(), "completions" | "__complete"))
+                {
+                    return Err(CliError::new(
+                        "INVALID_SCHEMA",
+                        format!("Duplicate or reserved command '{name}'"),
+                    ));
+                }
+            }
+            with_flags(command.clone(), &root.flags).validate_with_reserved(&reserved)?;
         }
-        tree.commands = self.commands.clone();
-        tree.validate()
+        if self.default.is_some() {
+            self.root_command().validate_with_reserved(&reserved)?;
+        }
+        Ok(())
     }
 }
 
@@ -442,25 +462,38 @@ impl Constraint {
             ConstraintKind::AllOrNone => format!("Supply all or none of {}", labels.join(", ")),
         }
     }
+    /// Whether a rule is already violated, even if every unknown input could
+    /// take either state. `None` means the input's presence is not yet known.
+    pub fn definitely_violated(&self, supplied: impl Fn(&InputRef) -> Option<bool>) -> bool {
+        self.violation_code(supplied).is_some()
+    }
+
+    fn violation_code(&self, supplied: impl Fn(&InputRef) -> Option<bool>) -> Option<&'static str> {
+        let states: Vec<_> = self.inputs.iter().map(supplied).collect();
+        let active = states.iter().filter(|state| **state == Some(true)).count();
+        let unknown = states.iter().filter(|state| state.is_none()).count();
+        match self.kind {
+            ConstraintKind::Conflicts if active == 2 => Some("CONFLICTING_FLAGS"),
+            ConstraintKind::Requires if states.as_slice() == [Some(true), Some(false)] => {
+                Some("MISSING_DEPENDENT_FLAG")
+            }
+            ConstraintKind::ExactlyOne if active > 1 || (active == 0 && unknown == 0) => {
+                Some("EXACTLY_ONE_REQUIRED")
+            }
+            ConstraintKind::AtMostOne if active > 1 => Some("CONFLICTING_FLAGS"),
+            ConstraintKind::AllOrNone if active > 0 && states.contains(&Some(false)) => {
+                Some("INCOMPLETE_INPUT_GROUP")
+            }
+            _ => None,
+        }
+    }
+
     /// The error for the inputs that were supplied, if they break the rule.
     pub fn check(&self, supplied: impl Fn(&InputRef) -> bool) -> Result<()> {
-        let active: Vec<_> = self.inputs.iter().filter(|input| supplied(input)).collect();
-        let code = match self.kind {
-            ConstraintKind::Conflicts if active.len() == 2 => "CONFLICTING_FLAGS",
-            ConstraintKind::Requires
-                if active.len() == 1 && self.inputs.first() == active.first().copied() =>
-            {
-                "MISSING_DEPENDENT_FLAG"
-            }
-            ConstraintKind::ExactlyOne if active.len() != 1 => "EXACTLY_ONE_REQUIRED",
-            ConstraintKind::AtMostOne if active.len() > 1 => "CONFLICTING_FLAGS",
-            ConstraintKind::AllOrNone
-                if !active.is_empty() && active.len() != self.inputs.len() =>
-            {
-                "INCOMPLETE_INPUT_GROUP"
-            }
-            _ => return Ok(()),
+        let Some(code) = self.violation_code(|input| Some(supplied(input))) else {
+            return Ok(());
         };
+        let active: Vec<_> = self.inputs.iter().filter(|input| supplied(input)).collect();
         Err(CliError::new(code, self.describe())
             .details(serde_json::json!({ "constraint": self, "supplied": active })))
     }
@@ -569,6 +602,10 @@ impl CommandSchema {
             .collect()
     }
     pub fn validate(&self) -> Result<()> {
+        self.validate_with_reserved(&[])
+    }
+
+    fn validate_with_reserved(&self, reserved: &[&str]) -> Result<()> {
         if self.name.is_empty() || self.name.chars().any(char::is_whitespace) {
             return Err(CliError::new(
                 "INVALID_SCHEMA",
@@ -738,6 +775,17 @@ impl CommandSchema {
                 "Multiple stdin inputs must all use broadcast consumption",
             ));
         }
+        // A non-argv input cannot collide with an intercepted spelling.
+        for flag in self.flags.iter().filter(|flag| flag.accepts_argv()) {
+            for name in flag.spellings() {
+                if reserved.contains(&name) {
+                    return Err(CliError::new(
+                        "RESERVED_FLAG",
+                        format!("Flag '{name}' is owned by the CLI"),
+                    ));
+                }
+            }
+        }
         let mut commands = HashSet::new();
         for command in &self.commands {
             for name in std::iter::once(&command.name).chain(&command.aliases) {
@@ -748,7 +796,8 @@ impl CommandSchema {
                     ));
                 }
             }
-            with_flags(command.clone(), &self.inherited_flags()).validate()?;
+            with_flags(command.clone(), &self.inherited_flags())
+                .validate_with_reserved(reserved)?;
         }
         Ok(())
     }
