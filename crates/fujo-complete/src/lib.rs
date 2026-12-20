@@ -391,41 +391,26 @@ fn nodes(program: &ProgramSchema) -> Vec<Node> {
             } else {
                 format!("{parent} {}", command.name)
             };
-            let mut flags: Vec<_> = inherited
-                .iter()
-                .filter(|f| !command.flags.iter().any(|local| local.name == f.name))
-                .cloned()
-                .collect();
-            flags.extend(command.flags.iter().cloned());
-            let propagated: Vec<_> = flags.iter().filter(|f| f.propagate).cloned().collect();
+            let effective = fujo_core::command::with_flags(command.clone(), inherited);
+            let propagated = effective.inherited_flags();
             nodes.push(Node {
                 abbreviate_long_options: false,
-                guarded: command.has_exclusions(),
+                guarded: effective.has_exclusions(),
                 path: path.clone(),
-                flags: typed(flags),
-                args: typed(command.args.clone()),
+                flags: typed(effective.flags),
+                args: typed(effective.args),
                 children: children(&command.commands),
             });
             walk(&command.commands, &path, &propagated, nodes);
         }
     }
-    let mut flags = program.flags.clone();
-    flags.extend(program.default.iter().flat_map(|c| c.flags.iter().cloned()));
+    let root = program.root_command();
     let mut nodes = vec![Node {
         abbreviate_long_options: false,
-        guarded: program
-            .default
-            .as_ref()
-            .is_some_and(CommandSchema::has_exclusions),
+        guarded: root.has_exclusions(),
         path: String::new(),
-        flags: typed(flags),
-        args: typed(
-            program
-                .default
-                .iter()
-                .flat_map(|c| c.args.iter().cloned())
-                .collect(),
-        ),
+        flags: typed(root.flags),
+        args: typed(root.args),
         children: children(&program.commands),
     }];
     if program.completions {
@@ -435,13 +420,12 @@ fn nodes(program: &ProgramSchema) -> Vec<Node> {
             "Generate shell completions".into(),
         ));
     }
-    let inherited: Vec<_> = program
-        .flags
-        .iter()
-        .cloned()
-        .map(InputSchema::propagated)
-        .collect();
-    walk(&program.commands, "", &inherited, &mut nodes);
+    walk(
+        &program.commands,
+        "",
+        &program.inherited_flags(),
+        &mut nodes,
+    );
     if program.completions {
         nodes.push(Node {
             abbreviate_long_options: false,
@@ -1539,4 +1523,36 @@ fn powershell(
     }
     script.push_str("  $candidates += $extra\n  $matches = @($candidates | Where-Object { $_.StartsWith($wordToComplete, [StringComparison]::OrdinalIgnoreCase) })\n  if ($matches.Count) {\n    $matches | ForEach-Object { if ($metadata.ContainsKey($_)) { $info = $metadata[$_]; [System.Management.Automation.CompletionResult]::new($_, $_, $info[1], $info[0]) } else { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) } }\n  } else { & $noResults $wordToComplete }\n  }.GetNewClosure())\n}\n");
     script
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fujo_core::flag;
+
+    #[test]
+    fn nodes_share_core_declaration_identity_and_propagation() {
+        let global = flag::boolean("verbose").into_schema();
+        let local = flag::boolean("local").into_schema();
+        let program = ProgramSchema::new("demo")
+            .flag(global.clone())
+            .default(CommandSchema::new("default").flag(global.clone()))
+            .command(
+                CommandSchema::new("group")
+                    .flag(global.clone())
+                    .flag(local)
+                    .command(CommandSchema::new("leaf")),
+            );
+        program.validate().unwrap();
+        let nodes = nodes(&program);
+        let names = |node: &Node| {
+            node.flags
+                .iter()
+                .map(|f| f.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&nodes[0]), ["verbose"]);
+        assert_eq!(names(&nodes[1]), ["verbose", "local"]);
+        assert_eq!(names(&nodes[2]), ["verbose"]);
+    }
 }

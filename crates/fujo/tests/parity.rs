@@ -3442,6 +3442,10 @@ fn root_help_lists_the_commands_beside_a_default_command() {
                 .action(|_| Ok(())),
         );
     let help = app.execute(["--help"], RunOptions::default()).stdout;
+    assert_eq!(
+        fujo::help::root_help(app.schema(), &fujo::help::HelpOptions::default()),
+        help
+    );
     assert!(
         help.contains("Usage: app\n       app <command> [options]"),
         "{help}"

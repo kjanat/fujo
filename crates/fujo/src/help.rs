@@ -5,7 +5,6 @@ use crate::schema::InputSchema;
 use crate::typed::ActionInfo;
 use crate::typed::StageInfo;
 use fujo_core::command::ProgramSchema;
-use fujo_core::command::with_flags;
 use fujo_output::visible_width;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -192,10 +191,8 @@ impl Row {
 }
 
 pub fn root_help(program: &ProgramSchema, options: &HelpOptions) -> String {
-    if let Some(default) = &program.default
-        && program.commands.is_empty()
-    {
-        let default = with_flags(default.clone(), &program.flags);
+    if program.default.is_some() {
+        let default = program.root_command();
         return command_help(&default, &program.name, options, Some(program));
     }
     let mut text = format!(
