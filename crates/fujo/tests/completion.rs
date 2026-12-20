@@ -2858,3 +2858,34 @@ fn released_help_is_an_unknown_variadic_operand_in_runtime_and_completion() {
         (0, list(&["--help", "-h", "plain"]))
     );
 }
+
+#[test]
+#[cfg(feature = "shell-tests")]
+fn external_parser_abbreviations_keep_variadic_operand_semantics() {
+    use fujo::completion::{CompletionOptions, generate_with_config};
+    use fujo::value;
+    let app = cli("demo")
+        .builtins(fujo::Builtins::none())
+        .default(command("demo").flag(
+            flag::array("targets", value::enumeration(["linux", "macos", "windows"])).variadic(),
+        ));
+    let cases: &[&[&str]] = &[
+        &["demo", "--tar", "linux", "m"],
+        &["demo", "--targets", "linux", "m"],
+        &["demo", "--tar=m"],
+    ];
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        let script = generate_with_config(
+            app.schema(),
+            shell,
+            CompletionOptions {
+                abbreviate_long_options: true,
+                ..Default::default()
+            },
+        );
+        let actual = completion_script_results(shell, cases, script);
+        assert_eq!(actual[0], ["macos"], "{shell:?}");
+        assert_eq!(actual[0], actual[1], "{shell:?}");
+        assert_eq!(actual[2], ["--tar=macos"], "{shell:?}");
+    }
+}

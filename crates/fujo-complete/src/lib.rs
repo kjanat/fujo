@@ -128,7 +128,6 @@ struct Positional {
 }
 
 struct Node {
-    abbreviate_long_options: bool,
     /// Whether a constraint can rule out some of the flags.
     guarded: bool,
     path: String,
@@ -162,14 +161,14 @@ impl Node {
     }
     fn abbreviations(
         &self,
+        lookup: &Lookup<'_>,
         globals: &[GlobalFlag],
-        options: ParseOptions,
+        enabled: bool,
     ) -> std::collections::BTreeMap<String, String> {
-        if !self.abbreviate_long_options {
+        if !enabled {
             return Default::default();
         }
-        let names: std::collections::BTreeMap<_, _> = self
-            .lookup(options, globals)
+        let names: std::collections::BTreeMap<_, _> = lookup
             .iter()
             .map(|(name, (flag, negated))| {
                 (
@@ -213,112 +212,77 @@ impl Node {
             })
             .collect()
     }
-    fn value_forms(&self, globals: &[GlobalFlag], options: ParseOptions) -> Vec<(Values, String)> {
-        let lookup = self.lookup(options, globals);
-        let mut forms: Vec<_> = lookup
-            .iter()
-            .filter(|(_, (flag, negated))| flag.expects_value() && !negated)
-            .flat_map(|(name, (flag, _))| {
-                std::iter::once(fujo_core::parse::spelling(name))
-                    .map(move |form| (Values::of(flag), form))
-            })
-            .collect();
-        forms.extend(globals.iter().flat_map(|global| {
-            global.value.into_iter().flat_map(|value| {
-                std::iter::once(global.long)
-                    .chain(global.short)
-                    .map(move |form| (Values::global(value), form.to_owned()))
-            })
-        }));
-        let abbreviations = self.abbreviations(globals, options);
-        let extra: Vec<_> = abbreviations
-            .into_iter()
-            .filter_map(|(prefix, name)| {
-                forms
-                    .iter()
-                    .find(|(_, form)| *form == name)
-                    .map(|(values, _)| (values.clone(), prefix))
-            })
-            .collect();
-        forms.extend(extra);
-        forms
-    }
-    fn required_forms(
-        &self,
-        globals: &[GlobalFlag],
-        options: ParseOptions,
-    ) -> Vec<(Values, String)> {
-        let lookup = self.lookup(options, globals);
-        let abbreviations = self.abbreviations(globals, options);
-        self.value_forms(globals, options)
-            .into_iter()
-            .filter(|(_, form)| {
-                lookup
-                    .get(
-                        abbreviations
-                            .get(form)
-                            .unwrap_or(form)
-                            .trim_start_matches('-'),
-                    )
-                    .is_none_or(|(flag, _)| flag.value_arity == ValueArity::Required)
-            })
-            .collect()
-    }
-    fn short_forms(
-        &self,
-        globals: &[GlobalFlag],
-        options: ParseOptions,
-    ) -> Vec<(String, ValueArity)> {
-        let mut forms: Vec<_> = self
-            .lookup(options, globals)
-            .into_iter()
-            .filter(|(name, _)| name.chars().count() == 1)
-            .map(|(name, (flag, negated))| {
-                (
-                    name,
-                    if negated {
-                        ValueArity::None
-                    } else {
-                        flag.value_arity
-                    },
-                )
-            })
-            .collect();
-        forms.extend(globals.iter().filter_map(|global| {
-            global.short.map(|name| {
-                (
-                    name.trim_start_matches('-').to_owned(),
-                    if global.value.is_some() {
+    fn prepare(&self, globals: &[GlobalFlag], config: CompletionOptions) -> CompletionNode {
+        let lookup = self.lookup(config.parse, globals);
+        let mut forms = Vec::new();
+        for (name, (flag, negated)) in &lookup {
+            let arity = if *negated {
+                ValueArity::None
+            } else {
+                flag.value_arity
+            };
+            let spelling = fujo_core::parse::spelling(name);
+            let long = spelling.starts_with("--");
+            forms.push(FlagForm {
+                spelling,
+                canonical: flag.name.clone(),
+                description: plain(&flag.description),
+                arity,
+                values: (arity != ValueArity::None).then(|| Values::of(flag)),
+                variadic: long && !negated && flag.variadic && flag.expects_value(),
+                separate_boolean: long && !negated && flag.separate_value,
+                negated: *negated,
+                global: false,
+            });
+        }
+        for global in globals {
+            for spelling in std::iter::once(global.long).chain(global.short) {
+                forms.push(FlagForm {
+                    spelling: spelling.into(),
+                    canonical: global.long.trim_start_matches('-').into(),
+                    description: global.description.into(),
+                    arity: if global.value.is_some() {
                         ValueArity::Required
                     } else {
                         ValueArity::None
                     },
-                )
-            })
-        }));
-        forms
-    }
-    /// Long spellings whose flag takes every following word as a value.
-    fn variadic_forms(&self, options: ParseOptions, globals: &[GlobalFlag]) -> Vec<String> {
-        self.long_forms(options, globals, |flag| {
-            flag.variadic && flag.expects_value()
-        })
-    }
-    /// Long spellings that a separate `true` or `false` may follow.
-    fn boolean_forms(&self, options: ParseOptions, globals: &[GlobalFlag]) -> Vec<String> {
-        self.long_forms(options, globals, |flag| flag.separate_value)
-    }
-    fn long_forms(
-        &self,
-        options: ParseOptions,
-        globals: &[GlobalFlag],
-        keep: impl Fn(&InputSchema) -> bool,
-    ) -> Vec<String> {
-        self.lookup(options, globals)
+                    values: global.value.map(Values::global),
+                    variadic: false,
+                    separate_boolean: false,
+                    negated: false,
+                    global: true,
+                });
+            }
+        }
+        // Discovery order is declaration order; synthesized spellings and
+        // abbreviations still parse but are not independently suggested.
+        let visible = self
+            .visible_flags()
+            .flat_map(|flag| self.forms(&lookup, flag))
+            .chain(globals.iter().flat_map(|global| {
+                std::iter::once(global.long)
+                    .chain(global.short)
+                    .map(str::to_owned)
+            }))
+            .collect::<Vec<_>>();
+        let extra: Vec<_> = self
+            .abbreviations(&lookup, globals, config.abbreviate_long_options)
             .into_iter()
-            .filter(|(name, (flag, negated))| !negated && name.chars().count() > 1 && keep(flag))
-            .map(|(name, _)| fujo_core::parse::spelling(&name))
-            .collect()
+            .filter_map(|(prefix, name)| {
+                let mut form = forms.iter().find(|form| form.spelling == name)?.clone();
+                form.spelling = prefix;
+                Some(form)
+            })
+            .collect();
+        forms.extend(extra);
+        CompletionNode {
+            path: self.path.clone(),
+            guarded: self.guarded,
+            children: self.children.clone(),
+            positionals: self.positionals(),
+            forms,
+            visible,
+        }
     }
     fn positionals(&self) -> Vec<Positional> {
         self.args
@@ -331,6 +295,65 @@ impl Node {
                 values: Values::of(arg),
             })
             .collect()
+    }
+}
+/// A resolved spelling as understood by every shell backend. Hidden spellings
+/// and unique prefixes participate in scanning without becoming suggestions.
+#[derive(Clone)]
+struct FlagForm {
+    spelling: String,
+    canonical: String,
+    description: String,
+    arity: ValueArity,
+    values: Option<Values>,
+    variadic: bool,
+    separate_boolean: bool,
+    negated: bool,
+    global: bool,
+}
+struct CompletionNode {
+    path: String,
+    guarded: bool,
+    children: Vec<(String, String, String)>,
+    positionals: Vec<Positional>,
+    forms: Vec<FlagForm>,
+    visible: Vec<String>,
+}
+impl CompletionNode {
+    fn visible_forms(&self) -> impl Iterator<Item = &FlagForm> {
+        self.visible
+            .iter()
+            .filter_map(|name| self.forms.iter().find(|form| &form.spelling == name))
+    }
+    fn value_forms(&self) -> Vec<(Values, String)> {
+        self.forms
+            .iter()
+            .filter_map(|form| Some((form.values.clone()?, form.spelling.clone())))
+            .collect()
+    }
+    fn required_forms(&self) -> impl Iterator<Item = &str> {
+        self.forms
+            .iter()
+            .filter(|form| form.arity == ValueArity::Required)
+            .map(|form| form.spelling.as_str())
+    }
+    fn short_forms(&self) -> impl Iterator<Item = (&str, ValueArity)> {
+        self.forms
+            .iter()
+            .filter(|form| !form.spelling.starts_with("--"))
+            .map(|form| (form.spelling.trim_start_matches('-'), form.arity))
+    }
+    fn variadic_forms(&self) -> impl Iterator<Item = &str> {
+        self.forms
+            .iter()
+            .filter(|form| form.variadic)
+            .map(|form| form.spelling.as_str())
+    }
+    fn boolean_forms(&self) -> impl Iterator<Item = &str> {
+        self.forms
+            .iter()
+            .filter(|form| form.separate_boolean)
+            .map(|form| form.spelling.as_str())
     }
     fn keyed(&self, form: &str) -> String {
         format!("{}:{form}", self.path)
@@ -345,41 +368,21 @@ impl Node {
             (name.as_str(), path)
         })
     }
-    fn descriptions(
-        &self,
-        globals: &[GlobalFlag],
-        options: ParseOptions,
-    ) -> Vec<(String, String, bool)> {
-        let lookup = self.lookup(options, globals);
+    fn descriptions(&self) -> Vec<(String, String, bool)> {
         self.children
             .iter()
             .map(|(name, _, description)| (name.clone(), description.clone(), true))
-            .chain(self.visible_flags().flat_map(|flag| {
-                self.forms(&lookup, flag)
-                    .into_iter()
-                    .map(move |form| (form, plain(&flag.description), false))
-            }))
-            .chain(globals.iter().flat_map(|global| {
-                std::iter::once(global.long)
-                    .chain(global.short)
-                    .map(move |form| (form.into(), global.description.into(), false))
-            }))
+            .chain(
+                self.visible_forms()
+                    .map(|form| (form.spelling.clone(), form.description.clone(), false)),
+            )
             .collect()
     }
-    fn candidates(&self, globals: &[GlobalFlag], options: ParseOptions) -> Vec<String> {
-        let lookup = self.lookup(options, globals);
+    fn candidates(&self) -> Vec<String> {
         self.children
             .iter()
             .map(|(name, _, _)| name.clone())
-            .chain(
-                self.visible_flags()
-                    .flat_map(|flag| self.forms(&lookup, flag)),
-            )
-            .chain(globals.iter().flat_map(|global| {
-                std::iter::once(global.long)
-                    .chain(global.short)
-                    .map(str::to_owned)
-            }))
+            .chain(self.visible.iter().cloned())
             .collect()
     }
 }
@@ -401,7 +404,6 @@ fn nodes(program: &ProgramSchema) -> Vec<Node> {
             let effective = fujo_core::command::with_flags(command.clone(), inherited);
             let propagated = effective.inherited_flags();
             nodes.push(Node {
-                abbreviate_long_options: false,
                 guarded: effective.has_exclusions(),
                 path: path.clone(),
                 flags: typed(effective.flags),
@@ -413,7 +415,6 @@ fn nodes(program: &ProgramSchema) -> Vec<Node> {
     }
     let root = program.root_command();
     let mut nodes = vec![Node {
-        abbreviate_long_options: false,
         guarded: root.has_exclusions(),
         path: String::new(),
         flags: typed(root.flags),
@@ -435,7 +436,6 @@ fn nodes(program: &ProgramSchema) -> Vec<Node> {
     );
     if program.completions {
         nodes.push(Node {
-            abbreviate_long_options: false,
             guarded: false,
             path: "completions".into(),
             flags: vec![],
@@ -576,17 +576,16 @@ pub fn generate_with_config(
     shell: Shell,
     config: CompletionOptions,
 ) -> String {
-    let options = config.parse;
-    let mut nodes = nodes(program);
-    for node in &mut nodes {
-        node.abbreviate_long_options = config.abbreviate_long_options;
-    }
     let function = identifier(&program.name);
     let globals = program.global_flags();
+    let nodes: Vec<_> = nodes(program)
+        .iter()
+        .map(|node| node.prepare(&globals, config))
+        .collect();
     let script = match shell {
-        Shell::Bash | Shell::Zsh => posix(program, &nodes, &globals, &function, shell, options),
-        Shell::Fish => fish(program, &nodes, &globals, &function, options),
-        Shell::PowerShell => powershell(program, &nodes, &globals, options),
+        Shell::Bash | Shell::Zsh => posix(program, &nodes, &function, shell),
+        Shell::Fish => fish(program, &nodes, &globals, &function),
+        Shell::PowerShell => powershell(program, &nodes),
     };
     let tag = program
         .completion_version
@@ -616,12 +615,12 @@ fn grouped_forms(forms: Vec<(Values, String)>) -> Vec<(Values, Vec<String>)> {
     groups
 }
 
-fn posix_short(nodes: &[Node], globals: &[GlobalFlag], options: ParseOptions) -> String {
+fn posix_short(nodes: &[CompletionNode]) -> String {
     let mut script = String::from(
         "    short_flag=''; short_tail=''; short_prefix=''; short_required=0\n    if [[ $token == -?* && $token != --* ]]; then\n      short_tail=\"${token#-}\"; short_prefix='-'\n      while [[ -n $short_tail ]]; do\n        short_char=\"${short_tail%\"${short_tail#?}\"}\"; short_tail=\"${short_tail#?}\"; short_prefix+=\"$short_char\"\n        case \"$path:$short_char\" in\n",
     );
     for node in nodes {
-        for (name, value) in node.short_forms(globals, options) {
+        for (name, value) in node.short_forms() {
             let action = match value {
                 ValueArity::Required => "short_flag=\"-$short_char\"; short_required=1; break",
                 ValueArity::Optional => "short_flag=\"-$short_char\"; break",
@@ -630,7 +629,7 @@ fn posix_short(nodes: &[Node], globals: &[GlobalFlag], options: ParseOptions) ->
             let _ = writeln!(
                 script,
                 "          {}) {action} ;;",
-                quote(&node.keyed(&name))
+                quote(&node.keyed(name))
             );
         }
     }
@@ -748,11 +747,9 @@ fn bash_unquote(function: &str) -> String {
 
 fn posix(
     program: &ProgramSchema,
-    nodes: &[Node],
-    globals: &[GlobalFlag],
+    nodes: &[CompletionNode],
     function: &str,
     shell: Shell,
-    options: ParseOptions,
 ) -> String {
     let bash = shell == Shell::Bash;
     let mut script = if bash {
@@ -774,12 +771,12 @@ fn posix(
         }
     }
     script.push_str("    token=\"${words[i]}\"\n    (( skip )) && { skip=0; pending=''; continue; }\n    (( literal )) && { pos=$((pos+1)); continue; }\n    [[ $token == -- ]] && { literal=1; many=''; continue; }\n    if (( truth )); then truth=0; case \"$token\" in true|false|1|0) continue ;; esac; fi\n    if [[ -n $many ]]; then [[ $token == -?* ]] || continue; many=''; fi\n" );
-    script.push_str(&posix_short(nodes, globals, options));
+    script.push_str(&posix_short(nodes));
     script.push_str("    if [[ -n $short_flag ]]; then [[ -z $short_tail && $short_required == 1 ]] && { skip=1; pending=\"$short_flag\"; }; continue; fi\n    case \"$path:$token\" in\n");
     for node in nodes {
         // A variadic flag keeps taking words until the next flag.
-        for form in node.variadic_forms(options, globals) {
-            let key = quote(&node.keyed(&form));
+        for form in node.variadic_forms() {
+            let key = quote(&node.keyed(form));
             let inline = quote(&node.keyed(&format!("{form}=")));
             let _ = writeln!(
                 script,
@@ -787,17 +784,15 @@ fn posix(
             );
         }
         let truthy = node
-            .boolean_forms(options, globals)
-            .iter()
+            .boolean_forms()
             .map(|form| quote(&node.keyed(form)))
             .collect::<Vec<_>>();
         if !truthy.is_empty() {
             let _ = writeln!(script, "      {}) truth=1; continue ;;", truthy.join("|"));
         }
         let required = node
-            .required_forms(globals, options)
-            .iter()
-            .map(|(_, form)| quote(&node.keyed(form)))
+            .required_forms()
+            .map(|form| quote(&node.keyed(form)))
             .collect::<Vec<_>>();
         if !required.is_empty() {
             let _ = writeln!(
@@ -817,11 +812,11 @@ fn posix(
     }
     script.push_str("      *) [[ $token == -?* ]] || pos=$((pos+1)) ;;\n    esac\n  done\n  local value_cur=\"$cur\" prefix='' value_flag=\"$pending\"\n  [[ -z $value_flag && -n $many && $cur != -?* ]] && value_flag=\"$many\"\n  if [[ $cur == --*=* ]]; then value_flag=\"${cur%%=*}\"; value_cur=\"${cur#*=}\"; prefix=\"${cur%%=*}=\"; fi\n");
     script.push_str("  token=\"$cur\"\n");
-    script.push_str(&posix_short(nodes, globals, options));
+    script.push_str(&posix_short(nodes));
     script.push_str("  if [[ -n $short_flag && -n $short_tail ]]; then value_flag=\"$short_flag\"; value_cur=\"$short_tail\"; prefix=\"$short_prefix\"; fi\n");
     script.push_str("  if (( ! literal )); then\n  case \"$path:$value_flag\" in\n");
     for node in nodes {
-        for (values, forms) in grouped_forms(node.value_forms(globals, options)) {
+        for (values, forms) in grouped_forms(node.value_forms()) {
             let patterns = forms
                 .iter()
                 .map(|form| quote(&node.keyed(form)))
@@ -834,7 +829,7 @@ fn posix(
     }
     script.push_str("  esac\n  fi\n  if (( literal )) || [[ $cur != -* ]]; then\n    :\n");
     for node in nodes {
-        for positional in node.positionals() {
+        for positional in &node.positionals {
             let position = if positional.rest {
                 format!("(( pos >= {} ))", positional.index)
             } else {
@@ -866,13 +861,13 @@ fn posix(
     script.push_str("  fi\n  if (( ! literal )); then\n  case \"$path\" in\n");
     for node in nodes {
         let matches = if bash {
-            format!("candidates=({})", words(&node.candidates(globals, options)))
+            format!("candidates=({})", words(&node.candidates()))
         } else {
             // `_describe` takes `name:description` specs, reads `\` as an
             // escape in both parts, and lists the spellings of one flag on
             // one line.
             let (commands, flags): (Vec<_>, Vec<_>) = node
-                .descriptions(globals, options)
+                .descriptions()
                 .into_iter()
                 .partition(|(_, _, command)| *command);
             let specs = |entries: Vec<(String, String, bool)>| {
@@ -918,18 +913,13 @@ fn posix(
     script
 }
 
-fn fish_short(
-    nodes: &[Node],
-    globals: &[GlobalFlag],
-    function: &str,
-    options: ParseOptions,
-) -> String {
+fn fish_short(nodes: &[CompletionNode], function: &str) -> String {
     let mut script = format!(
         "function {function}_short --argument-names path token\n  string match -qr -- '^-[^-]' $token; or return\n  set -l tail (string sub -s 2 -- $token)\n  set -l prefix '-'\n  while test -n \"$tail\"\n    set -l char (string sub -l 1 -- $tail)\n    set tail (string sub -s 2 -- $tail)\n    set prefix \"$prefix$char\"\n    switch \"$path:$char\"\n"
     );
     for node in nodes {
-        for (name, value) in node.short_forms(globals, options) {
-            let _ = writeln!(script, "      case {}", fish_quote(&node.keyed(&name)));
+        for (name, value) in node.short_forms() {
+            let _ = writeln!(script, "      case {}", fish_quote(&node.keyed(name)));
             if value != ValueArity::None {
                 script.push_str("        printf '%s\\n' \"-$char\" \"$tail\" \"$prefix\"\n");
                 let _ = writeln!(
@@ -1038,26 +1028,24 @@ fn fish_dynamic_action(fixed: &Values, function: &str) -> String {
 
 fn fish(
     program: &ProgramSchema,
-    nodes: &[Node],
+    nodes: &[CompletionNode],
     globals: &[GlobalFlag],
     function: &str,
-    options: ParseOptions,
 ) -> String {
     let mut script = format!(
         "function {function}_state\n  set -l tokens (commandline -opc)\n  set -e tokens[1]\n  set -l path ''\n  set -l skip 0\n  set -l pending ''\n  set -l pos 0\n  set -l literal 0\n  set -l many ''\n  set -l truth 0\n  for token in $tokens\n    if test $skip -eq 1\n      set skip 0\n      set pending ''\n      continue\n    end\n    if test $literal -eq 1\n      set pos (math $pos + 1)\n      continue\n    end\n    if test \"$token\" = --\n      set literal 1\n      set many ''\n      continue\n    end\n    if test $truth -eq 1\n      set truth 0\n      if contains -- \"$token\" true false 1 0\n        continue\n      end\n    end\n    if test -n \"$many\"\n      if not string match -qr -- '^-.+' \"$token\"\n        continue\n      end\n      set many ''\n    end\n    set -l short ({function}_short \"$path\" \"$token\")\n    if test (count $short) -eq 4\n      if test -z \"$short[2]\"; and test \"$short[4]\" = 1\n        set skip 1\n        set pending \"$short[1]\"\n      end\n      continue\n    end\n    switch \"$path:$token\"\n"
     );
     for node in nodes {
-        for form in node.variadic_forms(options, globals) {
+        for form in node.variadic_forms() {
             let _ = writeln!(
                 script,
                 "      case {}\n        set skip 1\n        set pending $token\n        set many $token\n        continue\n      case {}\n        set many (string replace -r '=.*$' '' -- $token)\n        continue",
-                fish_quote(&node.keyed(&form)),
+                fish_quote(&node.keyed(form)),
                 fish_quote(&node.keyed(&format!("{form}=*")))
             );
         }
         let truthy = node
-            .boolean_forms(options, globals)
-            .iter()
+            .boolean_forms()
             .map(|form| fish_quote(&node.keyed(form)))
             .collect::<Vec<_>>();
         if !truthy.is_empty() {
@@ -1068,9 +1056,8 @@ fn fish(
             );
         }
         let required = node
-            .required_forms(globals, options)
-            .iter()
-            .map(|(_, form)| fish_quote(&node.keyed(form)))
+            .required_forms()
+            .map(|form| fish_quote(&node.keyed(form)))
             .collect::<Vec<_>>();
         if !required.is_empty() {
             let _ = writeln!(
@@ -1115,95 +1102,81 @@ fn fish(
                 fish_quote(description)
             );
         }
-        let lookup = node.lookup(options, globals);
-        for flag in node.visible_flags() {
-            let negated = flag.negated_name.as_deref().map(fujo_core::parse::spelling);
-            // A constraint may rule the flag out, which only the program knows.
+        for form in node.visible_forms().filter(|form| !form.global) {
+            let long = form.spelling.starts_with("--");
             let allowed = quote(&format!(
                 "{function}{suffix}; and {function}_allowed {}",
-                quote(&flag.name)
+                quote(&form.canonical)
             ));
-            for form in node.forms(&lookup, flag) {
-                let long = form.starts_with("--");
-                let condition = if node.guarded && Some(&form) != negated.as_ref() {
-                    &allowed
-                } else {
-                    &condition
-                };
-                let _ = write!(
+            let condition = if node.guarded && !form.negated {
+                &allowed
+            } else {
+                &condition
+            };
+            let _ = write!(
+                script,
+                "complete -c {program_name} -n {condition} {} {} -d {}",
+                if long { "-l" } else { "-s" },
+                quote(form.spelling.trim_start_matches('-')),
+                fish_quote(&form.description)
+            );
+            if let Some(values) = &form.values {
+                script.push_str(&fish_values(values, function, form.arity));
+            }
+            script.push('\n');
+            if !long
+                && form.arity == ValueArity::Optional
+                && let Some(values) = &form.values
+            {
+                let attached = fish_quote(&format!(
+                    "{function}_attached {}{suffix}",
+                    fish_quote(&form.spelling)
+                ));
+                let _ = writeln!(
                     script,
-                    "complete -c {program_name} -n {condition} {} {} -d {}",
-                    if long { "-l" } else { "-s" },
-                    quote(form.trim_start_matches('-')),
-                    fish_quote(&plain(&flag.description))
+                    "complete -c {program_name} -n {attached} -s {}{}",
+                    fish_quote(form.spelling.trim_start_matches('-')),
+                    fish_values(values, function, ValueArity::Required)
                 );
-                if flag.expects_value() && Some(&form) != negated.as_ref() {
-                    script.push_str(&fish_values(&Values::of(flag), function, flag.value_arity));
-                }
-                script.push('\n');
-                if !long && flag.value_arity == ValueArity::Optional {
-                    let attached = fish_quote(&format!(
-                        "{function}_attached {}{suffix}",
-                        fish_quote(&form)
-                    ));
-                    let _ = writeln!(
-                        script,
-                        "complete -c {program_name} -n {attached} -s {}{}",
-                        fish_quote(form.trim_start_matches('-')),
-                        fish_values(&Values::of(flag), function, ValueArity::Required)
-                    );
-                }
             }
         }
-        let visible: Vec<_> = node
-            .visible_flags()
-            .flat_map(|flag| node.forms(&lookup, flag))
-            .collect();
-        let required = node.required_forms(globals, options);
-        for (values, form) in node.value_forms(globals, options) {
-            if !form.starts_with("--")
-                || visible.contains(&form)
-                || globals.iter().any(|g| g.long == form)
-            {
-                continue;
-            }
-            let condition =
-                fish_quote(&format!("{function}_operand {}{suffix}", fish_quote(&form)));
-            let arity = if required.iter().any(|(_, name)| name == &form) {
-                ValueArity::Required
-            } else {
-                ValueArity::Optional
-            };
+        for form in node.forms.iter().filter(|form| {
+            form.spelling.starts_with("--") && !node.visible.contains(&form.spelling)
+        }) {
+            let Some(values) = &form.values else { continue };
+            let condition = fish_quote(&format!(
+                "{function}_operand {}{suffix}",
+                fish_quote(&form.spelling)
+            ));
             let _ = writeln!(
                 script,
                 "complete -c {program_name} -n {condition} -l {}{}",
-                fish_quote(form.trim_start_matches('-')),
-                fish_values(&values, function, arity)
+                fish_quote(form.spelling.trim_start_matches('-')),
+                fish_values(values, function, form.arity)
             );
         }
-        // The words after the first value of a variadic flag are its values too.
-        for form in node.variadic_forms(options, globals) {
-            let Some((flag, _)) = lookup.get(form.trim_start_matches('-')) else {
-                continue;
-            };
-            let action = match Values::of(flag) {
-                // The helper keeps the elements already written in the word.
-                Values::Collection { element, .. } if *element == Values::Text => continue,
-                values @ Values::Collection { .. } => {
-                    format!("-f -a {}", fish_collection_action(&values, function))
+        // A variadic spelling retains the same value metadata for later operands.
+        for form in node.forms.iter().filter(|form| form.variadic) {
+            let action = match form.values.as_ref() {
+                Some(Values::Collection { element, .. }) if **element == Values::Text => continue,
+                Some(values @ Values::Collection { .. }) => {
+                    format!("-f -a {}", fish_collection_action(values, function))
                 }
-                Values::Dynamic(fixed) => {
-                    format!("-f -a {}", fish_dynamic_action(&fixed, function))
+                Some(Values::Dynamic(fixed)) => {
+                    format!("-f -a {}", fish_dynamic_action(fixed, function))
                 }
                 _ => continue,
             };
             let _ = writeln!(
                 script,
                 "complete -c {program_name} -n {} {action}",
-                fish_quote(&format!("{function}_many {}{suffix}", fish_quote(&form)))
+                fish_quote(&format!(
+                    "{function}_many {}{suffix}",
+                    fish_quote(&form.spelling)
+                ))
             );
         }
-        for positional in node.positionals() {
+        for positional in &node.positionals {
             let action = match &positional.values {
                 Values::Directories | Values::Collection { .. } => format!(
                     "-f -a {}",
@@ -1253,7 +1226,7 @@ fn fish(
         script,
         "function {function}_operand --argument-names flag\n  set -l state ({function}_state)\n  test \"$state[2]\" = 0; or return 1\n  set -l expected (string join ' ' -- $argv[2..])\n  test \"$state[3]\" = \"$expected\"; or return 1\n  test \"$state[4]\" = \"$flag\"; and return 0\n  string match -q -- \"$flag=*\" (commandline -ct)\nend\n"
     );
-    script.push_str(&fish_short(nodes, globals, function, options));
+    script.push_str(&fish_short(nodes, function));
     script.push_str(&fish_collection(function));
     if program.has_dynamic_completion() {
         let _ = write!(
@@ -1288,12 +1261,12 @@ fn fish_values(values: &Values, function: &str, arity: ValueArity) -> String {
     }
 }
 
-fn ps_short(nodes: &[Node], globals: &[GlobalFlag], options: ParseOptions) -> String {
+fn ps_short(nodes: &[CompletionNode]) -> String {
     let mut script = String::from(
         "  $short = { param($token, $path)\n    if ($token.StartsWith('--') -or -not $token.StartsWith('-')) { return }\n    for ($j = 1; $j -lt $token.Length; $j++) {\n      $char = $token.Substring($j, 1)\n      switch -CaseSensitive (\"${path}:$char\") {\n",
     );
     for node in nodes {
-        for (name, value) in node.short_forms(globals, options) {
+        for (name, value) in node.short_forms() {
             let action = if value != ValueArity::None {
                 "return [pscustomobject]@{ Flag = '-' + $char; Tail = $token.Substring($j + 1); Prefix = $token.Substring(0, $j + 1); Required = REQUIRED }"
             } else {
@@ -1310,7 +1283,7 @@ fn ps_short(nodes: &[Node], globals: &[GlobalFlag], options: ParseOptions) -> St
             let _ = writeln!(
                 script,
                 "        {} {{ {action} }}",
-                ps_quote(&node.keyed(&name))
+                ps_quote(&node.keyed(name))
             );
         }
     }
@@ -1349,12 +1322,7 @@ fn ps_values(values: &Values) -> String {
     }
 }
 
-fn powershell(
-    program: &ProgramSchema,
-    nodes: &[Node],
-    globals: &[GlobalFlag],
-    options: ParseOptions,
-) -> String {
+fn powershell(program: &ProgramSchema, nodes: &[CompletionNode]) -> String {
     // Probe empty-result support through options, without registering a command.
     let mut script = format!(
         r#"& {{
@@ -1403,22 +1371,21 @@ fn powershell(
     switch -CaseSensitive ("${{path}}:$token") {{
 "#,
         ps_quote(&program.name),
-        short = ps_short(nodes, globals, options)
+        short = ps_short(nodes)
     );
     for node in nodes {
         // Every matching clause of a PowerShell switch runs, so these add to
         // the clause that marks the first value as taken.
-        for form in node.variadic_forms(options, globals) {
+        for form in node.variadic_forms() {
             let _ = writeln!(
                 script,
                 "      {} {{ $many = $token }}\n      {{ $_ -clike {} }} {{ $many = $token.Substring(0, $token.IndexOf('=')) }}",
-                ps_quote(&node.keyed(&form)),
+                ps_quote(&node.keyed(form)),
                 ps_quote(&node.keyed(&format!("{form}=*")))
             );
         }
         let truthy = node
-            .boolean_forms(options, globals)
-            .iter()
+            .boolean_forms()
             .map(|form| node.keyed(form))
             .collect::<Vec<_>>();
         if !truthy.is_empty() {
@@ -1429,9 +1396,8 @@ fn powershell(
             );
         }
         let required = node
-            .required_forms(globals, options)
-            .iter()
-            .map(|(_, form)| node.keyed(form))
+            .required_forms()
+            .map(|form| node.keyed(form))
             .collect::<Vec<_>>();
         if !required.is_empty() {
             let _ = writeln!(
@@ -1462,7 +1428,7 @@ fn powershell(
     }
     script.push_str("  $valueFlag = $pending; $valueCur = $wordToComplete; $prefix = ''\n  if (-not $valueFlag -and $many -and $wordToComplete -notlike '-?*') { $valueFlag = $many }\n  if ($wordToComplete.StartsWith('--') -and $wordToComplete.Contains('=')) { $index = $wordToComplete.IndexOf('='); $valueFlag = $wordToComplete.Substring(0, $index); $valueCur = $wordToComplete.Substring($index+1); $prefix = $valueFlag + '=' }\n  $parsedShort = & $short $wordToComplete $path\n  if ($parsedShort -and $parsedShort.Tail) { $valueFlag = $parsedShort.Flag; $valueCur = $parsedShort.Tail; $prefix = $parsedShort.Prefix }\n  if (-not $literal) {\n    switch -CaseSensitive (\"${path}:$valueFlag\") {\n");
     for node in nodes {
-        for (values, forms) in grouped_forms(node.value_forms(globals, options)) {
+        for (values, forms) in grouped_forms(node.value_forms()) {
             let action = ps_values(&values);
             let names = forms
                 .iter()
@@ -1477,7 +1443,7 @@ fn powershell(
     }
     script.push_str("      default {}\n    }\n  }\n  $extra = @(); $files = $false\n  if ($literal -or -not $wordToComplete.StartsWith('-')) {\n");
     for node in nodes {
-        for positional in node.positionals() {
+        for positional in &node.positionals {
             let action = match positional.values.fallback() {
                 Values::Directories | Values::Collection { .. } => format!(
                     "$valueCur = $wordToComplete; $prefix = ''; {}",
@@ -1499,7 +1465,7 @@ fn powershell(
     script.push_str("  }\n  if ($files) { & $completeFiles $wordToComplete; return }\n  $candidates = @(); $metadata = [System.Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)\n  if (-not $literal) {\n    switch -CaseSensitive ($path) {\n");
     for node in nodes {
         let metadata = node
-            .descriptions(globals, options)
+            .descriptions()
             .into_iter()
             .map(|(name, description, command)| {
                 let description = if description.is_empty() {
@@ -1520,7 +1486,7 @@ fn powershell(
             script,
             "      {} {{ $candidates = @({}); {metadata} }}",
             ps_quote(&node.path),
-            ps_words(&node.candidates(globals, options))
+            ps_words(&node.candidates())
         );
     }
     script.push_str("    }\n  }\n");
