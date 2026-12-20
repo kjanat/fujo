@@ -1303,6 +1303,39 @@ fn accumulating_collection_constraints_keep_known_activity_across_stdin() {
 }
 
 #[test]
+fn variadic_collection_constraints_consider_all_operands_in_one_occurrence() {
+    use fujo::command::Constraint;
+    let items = flag::array("items", fujo::value::string())
+        .stdin()
+        .variadic();
+    let other = flag::boolean("other");
+    let app = cli("demo").completions().command(
+        command("run")
+            .flag(items.clone())
+            .flag(other.clone())
+            .constrain(Constraint::conflicts(&items, &other)),
+    );
+    let blocked = |words: &[&str]| ask(&app, &["--blocked-flags"], words);
+    for words in [
+        &["run", "--items=-", "foo"][..],
+        &["run", "--items=foo", "-"],
+        &["run", "--items", "-", "foo"],
+        &["run", "--items", "foo", "-"],
+        &["run", "--items=-", "-", "foo"],
+    ] {
+        assert_eq!(blocked(words), (0, list(&["other"])), "{words:?}");
+    }
+    for words in [
+        &["run", "--items"][..],
+        &["run", "--items=-"],
+        &["run", "--items=-", "-"],
+        &["run", "--items", "-", "-"],
+    ] {
+        assert_eq!(blocked(words), (0, vec![]), "{words:?}");
+    }
+}
+
+#[test]
 fn the_complete_protocol_drops_flags_a_constraint_rules_out() {
     let app = repo::app();
     let (code, flags) = ask(&app, &[], &["switch", "--create", "-"]);

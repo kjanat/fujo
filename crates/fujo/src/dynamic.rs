@@ -481,21 +481,25 @@ fn position<'a>(
                 if offset + c.len_utf8() == chars.len() || (!negated && grouped.expects_value()) {
                     break;
                 }
-                record(&mut position.active, grouped, negated, None, false);
+                record(
+                    &mut position.active,
+                    grouped,
+                    negated,
+                    std::iter::empty(),
+                    false,
+                );
             }
         }
-        let separate = (taken == 1 && inline.is_none()).then(|| tokens[index + 1].as_str());
+        let values = inline.into_iter().chain(
+            tokens[index + 1..index + 1 + taken]
+                .iter()
+                .map(String::as_str),
+        );
         let missing = flag.value_arity == crate::schema::ValueArity::Required
             && !negated
             && inline.is_none()
             && taken == 0;
-        record(
-            &mut position.active,
-            flag,
-            negated,
-            inline.or(separate),
-            missing,
-        );
+        record(&mut position.active, flag, negated, values, missing);
         let last = index + taken + 1 == tokens.len();
         // Only the long form of a variadic flag takes more than one value.
         let run = flag.variadic && token.starts_with("--");
@@ -515,11 +519,11 @@ fn position<'a>(
     }
     Some(position)
 }
-fn record(
+fn record<'a>(
     active: &mut BTreeMap<String, Option<bool>>,
     flag: &InputSchema,
     negated: bool,
-    value: Option<&str>,
+    mut values: impl Iterator<Item = &'a str>,
     missing: bool,
 ) {
     use crate::schema::{DuplicatePolicy, Kind};
@@ -533,7 +537,13 @@ fn record(
             DuplicatePolicy::Last => {}
         }
     }
-    let on = if missing || (value == Some("-") && flag.stdin.is_some_and(|s| s.reads_dash())) {
+    let value = values.next();
+    // A stdin marker leaves activity unknown only when it is the entire
+    // occurrence. Any concrete operand already supplies the collection.
+    let stdin_only = value == Some("-")
+        && flag.stdin.is_some_and(|s| s.reads_dash())
+        && (!flag.collection() || values.all(|value| value == "-"));
+    let on = if missing || stdin_only {
         None
     } else if negated {
         Some(false)
