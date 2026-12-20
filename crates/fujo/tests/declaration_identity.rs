@@ -317,6 +317,7 @@ fn runtime_and_standalone_validate_the_same_effective_program() {
         Cli::new("demo").command(
             Command::new("parent").command(Command::new("child").flag(flag::boolean("quiet"))),
         ),
+        #[cfg(feature = "completion")]
         Cli::new("demo")
             .completions()
             .command(Command::new("run").alias("__complete")),
