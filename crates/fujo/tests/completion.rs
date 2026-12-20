@@ -2700,3 +2700,53 @@ fn generated_shells_follow_the_same_inheritance_contract() {
         }
     }
 }
+
+#[test]
+fn sibling_flag_arity_does_not_change_routing_or_dynamic_completion() {
+    use fujo::{Cli, Command, RunOptions, flag};
+    for reversed in [false, true] {
+        let alpha = Command::new("alpha")
+            .alias("a")
+            .flag(flag::boolean("mode").alias("m"))
+            .flag(flag::string("branch").complete(|_| Ok(vec!["main".into()])))
+            .action(|_| Ok(()));
+        let beta = Command::new("beta")
+            .flag(flag::string("mode").alias("m"))
+            .action(|_| Ok(()));
+        for nested in [false, true] {
+            let children = if reversed {
+                [beta.clone(), alpha.clone()]
+            } else {
+                [alpha.clone(), beta.clone()]
+            };
+            let app = if nested {
+                Cli::new("demo").command(
+                    Command::new("group")
+                        .command(children[0].clone())
+                        .command(children[1].clone()),
+                )
+            } else {
+                Cli::new("demo")
+                    .command(children[0].clone())
+                    .command(children[1].clone())
+            };
+            let prefix = if nested { vec!["group"] } else { vec![] };
+            for tail in [["--mode", "alpha"], ["-m", "a"], ["alpha", "--mode"]] {
+                let argv: Vec<_> = prefix.iter().copied().chain(tail).collect();
+                let result = app.execute(argv.clone(), RunOptions::default());
+                assert!(result.success(), "{argv:?}: {:?}", result.error);
+                let words: Vec<_> = argv.into_iter().chain(["--branch", "ma"]).collect();
+                assert_eq!(ask(&app, &[], &words), (0, list(&["main"])));
+            }
+            let argv: Vec<_> = prefix
+                .iter()
+                .copied()
+                .chain(["--mode", "alpha", "beta"])
+                .collect();
+            assert_eq!(
+                app.execute(argv, RunOptions::default()).error.unwrap().code,
+                "AMBIGUOUS_COMMAND"
+            );
+        }
+    }
+}
