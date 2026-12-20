@@ -323,8 +323,6 @@ fn ordered_flags<'a>(flags: &'a [InputSchema], options: &HelpOptions) -> Vec<&'a
 /// the ones the CLI takes first.
 struct Spellings<'a> {
     lookup: BTreeMap<String, (&'a InputSchema, bool)>,
-    /// The long built-in flags of the CLI, without their dashes.
-    builtins: Vec<&'static str>,
 }
 impl<'a> Spellings<'a> {
     fn of(
@@ -333,19 +331,13 @@ impl<'a> Spellings<'a> {
         options: &HelpOptions,
     ) -> Self {
         Self {
-            lookup: crate::parse::flag_lookup(
+            lookup: crate::parse::effective_flag_lookup(
                 flags,
                 crate::parse::ParseOptions {
                     case_parity: options.case_parity,
                 },
+                &program.map_or_else(Vec::new, ProgramSchema::global_flags),
             ),
-            builtins: program.map_or(vec![], |program| {
-                program
-                    .global_flags()
-                    .iter()
-                    .map(|flag| flag.long.trim_start_matches('-'))
-                    .collect()
-            }),
         }
     }
     /// The kebab form of a spelling, when it reaches this flag.
@@ -355,7 +347,6 @@ impl<'a> Spellings<'a> {
         }
         let kebab = crate::parse::kebab_case(name);
         (kebab != name
-            && !self.builtins.contains(&kebab.as_str())
             && self
                 .lookup
                 .get(&kebab)
@@ -364,12 +355,7 @@ impl<'a> Spellings<'a> {
     }
     /// The flag name in kebab-case, when that spelling reaches the flag.
     fn canonical(&self, flag: &InputSchema) -> String {
-        let canonical = crate::parse::canonical_flag_name_with(&self.lookup, flag);
-        if canonical != flag.name && self.builtins.contains(&canonical.as_str()) {
-            flag.name.clone()
-        } else {
-            canonical
-        }
+        crate::parse::canonical_flag_name_with(&self.lookup, flag)
     }
 }
 fn flag_rows(spellings: &Spellings, flags: &[&InputSchema], options: &HelpOptions) -> Vec<Row> {

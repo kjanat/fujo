@@ -140,21 +140,25 @@ impl Node {
     fn visible_flags(&self) -> impl Iterator<Item = &InputSchema> {
         self.flags.iter().filter(|f| !f.hidden)
     }
-    fn lookup(&self, options: ParseOptions) -> Lookup<'_> {
-        fujo_core::parse::flag_lookup(&self.flags, options)
+    fn lookup(&self, options: ParseOptions, globals: &[GlobalFlag]) -> Lookup<'_> {
+        fujo_core::parse::effective_flag_lookup(&self.flags, options, globals)
     }
     fn forms(&self, lookup: &Lookup<'_>, flag: &InputSchema) -> Vec<String> {
-        std::iter::once(fujo_core::parse::spelling(
-            &fujo_core::parse::canonical_flag_name_with(lookup, flag),
-        ))
-        .chain(
-            flag.aliases
-                .iter()
-                .filter(|a| !a.hidden)
-                .map(|a| fujo_core::parse::spelling(&a.name)),
-        )
-        .chain(flag.negated_name.as_deref().map(fujo_core::parse::spelling))
-        .collect()
+        std::iter::once(fujo_core::parse::canonical_flag_name_with(lookup, flag))
+            .chain(
+                flag.aliases
+                    .iter()
+                    .filter(|a| !a.hidden)
+                    .map(|a| a.name.clone()),
+            )
+            .chain(flag.negated_name.iter().cloned())
+            .filter(|name| {
+                lookup
+                    .get(name)
+                    .is_some_and(|(target, _)| target.name == flag.name)
+            })
+            .map(|name| fujo_core::parse::spelling(&name))
+            .collect()
     }
     fn abbreviations(
         &self,
@@ -165,7 +169,7 @@ impl Node {
             return Default::default();
         }
         let names: std::collections::BTreeMap<_, _> = self
-            .lookup(options)
+            .lookup(options, globals)
             .iter()
             .map(|(name, (flag, negated))| {
                 (
@@ -210,7 +214,7 @@ impl Node {
             .collect()
     }
     fn value_forms(&self, globals: &[GlobalFlag], options: ParseOptions) -> Vec<(Values, String)> {
-        let lookup = self.lookup(options);
+        let lookup = self.lookup(options, globals);
         let mut forms: Vec<_> = lookup
             .iter()
             .filter(|(_, (flag, negated))| flag.expects_value() && !negated)
@@ -244,7 +248,7 @@ impl Node {
         globals: &[GlobalFlag],
         options: ParseOptions,
     ) -> Vec<(Values, String)> {
-        let lookup = self.lookup(options);
+        let lookup = self.lookup(options, globals);
         let abbreviations = self.abbreviations(globals, options);
         self.value_forms(globals, options)
             .into_iter()
@@ -266,7 +270,7 @@ impl Node {
         options: ParseOptions,
     ) -> Vec<(String, ValueArity)> {
         let mut forms: Vec<_> = self
-            .lookup(options)
+            .lookup(options, globals)
             .into_iter()
             .filter(|(name, _)| name.chars().count() == 1)
             .map(|(name, (flag, negated))| {
@@ -295,19 +299,22 @@ impl Node {
         forms
     }
     /// Long spellings whose flag takes every following word as a value.
-    fn variadic_forms(&self, options: ParseOptions) -> Vec<String> {
-        self.long_forms(options, |flag| flag.variadic && flag.expects_value())
+    fn variadic_forms(&self, options: ParseOptions, globals: &[GlobalFlag]) -> Vec<String> {
+        self.long_forms(options, globals, |flag| {
+            flag.variadic && flag.expects_value()
+        })
     }
     /// Long spellings that a separate `true` or `false` may follow.
-    fn boolean_forms(&self, options: ParseOptions) -> Vec<String> {
-        self.long_forms(options, |flag| flag.separate_value)
+    fn boolean_forms(&self, options: ParseOptions, globals: &[GlobalFlag]) -> Vec<String> {
+        self.long_forms(options, globals, |flag| flag.separate_value)
     }
     fn long_forms(
         &self,
         options: ParseOptions,
+        globals: &[GlobalFlag],
         keep: impl Fn(&InputSchema) -> bool,
     ) -> Vec<String> {
-        self.lookup(options)
+        self.lookup(options, globals)
             .into_iter()
             .filter(|(name, (flag, negated))| !negated && name.chars().count() > 1 && keep(flag))
             .map(|(name, _)| fujo_core::parse::spelling(&name))
@@ -343,7 +350,7 @@ impl Node {
         globals: &[GlobalFlag],
         options: ParseOptions,
     ) -> Vec<(String, String, bool)> {
-        let lookup = self.lookup(options);
+        let lookup = self.lookup(options, globals);
         self.children
             .iter()
             .map(|(name, _, description)| (name.clone(), description.clone(), true))
@@ -360,7 +367,7 @@ impl Node {
             .collect()
     }
     fn candidates(&self, globals: &[GlobalFlag], options: ParseOptions) -> Vec<String> {
-        let lookup = self.lookup(options);
+        let lookup = self.lookup(options, globals);
         self.children
             .iter()
             .map(|(name, _, _)| name.clone())
@@ -771,7 +778,7 @@ fn posix(
     script.push_str("    if [[ -n $short_flag ]]; then [[ -z $short_tail && $short_required == 1 ]] && { skip=1; pending=\"$short_flag\"; }; continue; fi\n    case \"$path:$token\" in\n");
     for node in nodes {
         // A variadic flag keeps taking words until the next flag.
-        for form in node.variadic_forms(options) {
+        for form in node.variadic_forms(options, globals) {
             let key = quote(&node.keyed(&form));
             let inline = quote(&node.keyed(&format!("{form}=")));
             let _ = writeln!(
@@ -780,7 +787,7 @@ fn posix(
             );
         }
         let truthy = node
-            .boolean_forms(options)
+            .boolean_forms(options, globals)
             .iter()
             .map(|form| quote(&node.keyed(form)))
             .collect::<Vec<_>>();
@@ -1040,7 +1047,7 @@ fn fish(
         "function {function}_state\n  set -l tokens (commandline -opc)\n  set -e tokens[1]\n  set -l path ''\n  set -l skip 0\n  set -l pending ''\n  set -l pos 0\n  set -l literal 0\n  set -l many ''\n  set -l truth 0\n  for token in $tokens\n    if test $skip -eq 1\n      set skip 0\n      set pending ''\n      continue\n    end\n    if test $literal -eq 1\n      set pos (math $pos + 1)\n      continue\n    end\n    if test \"$token\" = --\n      set literal 1\n      set many ''\n      continue\n    end\n    if test $truth -eq 1\n      set truth 0\n      if contains -- \"$token\" true false 1 0\n        continue\n      end\n    end\n    if test -n \"$many\"\n      if not string match -qr -- '^-.+' \"$token\"\n        continue\n      end\n      set many ''\n    end\n    set -l short ({function}_short \"$path\" \"$token\")\n    if test (count $short) -eq 4\n      if test -z \"$short[2]\"; and test \"$short[4]\" = 1\n        set skip 1\n        set pending \"$short[1]\"\n      end\n      continue\n    end\n    switch \"$path:$token\"\n"
     );
     for node in nodes {
-        for form in node.variadic_forms(options) {
+        for form in node.variadic_forms(options, globals) {
             let _ = writeln!(
                 script,
                 "      case {}\n        set skip 1\n        set pending $token\n        set many $token\n        continue\n      case {}\n        set many (string replace -r '=.*$' '' -- $token)\n        continue",
@@ -1049,7 +1056,7 @@ fn fish(
             );
         }
         let truthy = node
-            .boolean_forms(options)
+            .boolean_forms(options, globals)
             .iter()
             .map(|form| fish_quote(&node.keyed(form)))
             .collect::<Vec<_>>();
@@ -1108,7 +1115,7 @@ fn fish(
                 fish_quote(description)
             );
         }
-        let lookup = node.lookup(options);
+        let lookup = node.lookup(options, globals);
         for flag in node.visible_flags() {
             let negated = flag.negated_name.as_deref().map(fujo_core::parse::spelling);
             // A constraint may rule the flag out, which only the program knows.
@@ -1175,7 +1182,7 @@ fn fish(
             );
         }
         // The words after the first value of a variadic flag are its values too.
-        for form in node.variadic_forms(options) {
+        for form in node.variadic_forms(options, globals) {
             let Some((flag, _)) = lookup.get(form.trim_start_matches('-')) else {
                 continue;
             };
@@ -1401,7 +1408,7 @@ fn powershell(
     for node in nodes {
         // Every matching clause of a PowerShell switch runs, so these add to
         // the clause that marks the first value as taken.
-        for form in node.variadic_forms(options) {
+        for form in node.variadic_forms(options, globals) {
             let _ = writeln!(
                 script,
                 "      {} {{ $many = $token }}\n      {{ $_ -clike {} }} {{ $many = $token.Substring(0, $token.IndexOf('=')) }}",
@@ -1410,7 +1417,7 @@ fn powershell(
             );
         }
         let truthy = node
-            .boolean_forms(options)
+            .boolean_forms(options, globals)
             .iter()
             .map(|form| node.keyed(form))
             .collect::<Vec<_>>();
