@@ -277,6 +277,22 @@ pub fn flag_lookup(
     lookup
 }
 
+/// Application spellings after flags intercepted by the host CLI are removed.
+/// Built-ins are not application inputs: the host handles them separately.
+pub fn effective_flag_lookup<'a>(
+    flags: &'a [InputSchema],
+    options: ParseOptions,
+    globals: &[crate::command::GlobalFlag<'_>],
+) -> BTreeMap<String, (&'a InputSchema, bool)> {
+    let mut lookup = flag_lookup(flags, options);
+    for global in globals {
+        for spelling in std::iter::once(global.long).chain(global.short) {
+            lookup.remove(spelling.trim_start_matches('-'));
+        }
+    }
+    lookup
+}
+
 fn flag_shaped(token: &OsStr) -> bool {
     token.as_encoded_bytes().starts_with(b"-") && token != "-"
 }
@@ -393,11 +409,18 @@ pub fn hyphen_operands(
     flags: &[InputSchema],
     options: ParseOptions,
 ) -> Vec<bool> {
+    hyphen_operands_with_lookup(argv, &flag_lookup(flags, options))
+}
+
+/// Scan operands using the same spelling ownership as the caller.
+pub fn hyphen_operands_with_lookup(
+    argv: &[OsString],
+    lookup: &BTreeMap<String, (&InputSchema, bool)>,
+) -> Vec<bool> {
     let mut owned = vec![false; argv.len()];
-    if !flags.iter().any(|flag| flag.allow_hyphen_values) {
+    if !lookup.values().any(|(flag, _)| flag.allow_hyphen_values) {
         return owned;
     }
-    let lookup = flag_lookup(flags, options);
     // The parser takes the next token for these flags only.
     let hyphen_value =
         |flag: &InputSchema| flag.allow_hyphen_values && flag.value_arity == ValueArity::Required;
@@ -415,8 +438,8 @@ pub fn hyphen_operands(
                 .filter(|long| !long.contains('='))
                 .and_then(|name| lookup.get(name))
                 .and_then(|(flag, negated)| (!negated).then_some(*flag));
-            value_follows = flag.is_some_and(|flag| flag.variadic)
-                && following_values(argv, index, &lookup) > 0;
+            value_follows =
+                flag.is_some_and(|flag| flag.variadic) && following_values(argv, index, lookup) > 0;
             flag.is_some_and(hyphen_value)
         } else if flag_shaped(raw) {
             let chars = raw.to_str().unwrap_or("-");

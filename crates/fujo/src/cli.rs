@@ -286,19 +286,12 @@ impl Cli {
     }
     pub fn validate(&self) -> Result<()> {
         let mut names = BTreeSet::new();
-        let mut reserved = vec![];
-        if self.schema.builtins.help {
-            reserved.extend(["help", "h"]);
-        }
-        if self.schema.builtins.json {
-            reserved.push("json");
-        }
-        if self.schema.builtins.quiet {
-            reserved.extend(["quiet", "q"]);
-        }
-        if self.schema.builtins.explain {
-            reserved.push("explain");
-        }
+        let globals = self.schema.global_flags();
+        let reserved: Vec<_> = globals
+            .iter()
+            .flat_map(|flag| std::iter::once(flag.long).chain(flag.short))
+            .map(|name| name.trim_start_matches('-'))
+            .collect();
         if let Some(prefix) = &self.schema.env_prefix {
             crate::schema::validate_env_prefix(prefix)?;
         }
@@ -315,21 +308,13 @@ impl Cli {
                 ));
             }
             // The built-ins read their short flags first, or lose them to the alias.
-            if reserved.contains(&version_short.as_str()) {
+            if globals.iter().any(|flag| {
+                flag.long != "--version" && flag.short == Some(self.schema.version_short())
+            }) {
                 return Err(CliError::new(
                     "RESERVED_FLAG",
                     format!("Version alias -{version_short} conflicts with a built-in flag"),
                 ));
-            }
-            reserved.extend(["version", version_short.as_str()]);
-        }
-        if self.schema.completions {
-            reserved.push("completions");
-        }
-        if self.config.is_some() {
-            reserved.push("config");
-            if self.schema.no_config_flag {
-                reserved.push("no-config");
             }
         }
         fn check(command: &CommandSchema, reserved: &[&str]) -> Result<()> {
@@ -592,9 +577,14 @@ impl Cli {
         // Routing only needs to know which words are values. Reading every
         // declaration at once is enough for that, and keeps a value such as
         // `--config` out of the config flag's hands.
+        let globals = self.schema.global_flags();
+        let owned = |flags: &[InputSchema]| {
+            let lookup = parse::effective_flag_lookup(flags, options, &globals);
+            parse::hyphen_operands_with_lookup(argv, &lookup)
+        };
         let mut probe = Args {
             tokens: argv.to_vec(),
-            owned: parse::hyphen_operands(argv, &all, options),
+            owned: owned(&all),
         };
         if self.schema.builtins.help && probe.tokens.first().is_some_and(|s| s == "help") {
             probe.remove(0);
@@ -621,8 +611,8 @@ impl Cli {
             let _ = extract_config(&mut probe, self.schema.no_config_flag);
         }
         match self.invocation(&probe, options) {
-            Ok(Some(invocation)) => parse::hyphen_operands(argv, &invocation.schema.flags, options),
-            _ => parse::hyphen_operands(argv, &self.schema.flags, options),
+            Ok(Some(invocation)) => owned(&invocation.schema.flags),
+            _ => owned(&self.schema.flags),
         }
     }
     /// Whether the run removes this word before it reads `--config`: an output

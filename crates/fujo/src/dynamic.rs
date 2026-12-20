@@ -418,9 +418,9 @@ fn position<'a>(
     cursor: Option<&str>,
     options: ParseOptions,
 ) -> Option<Position<'a>> {
-    let lookup = parse::flag_lookup(&schema.flags, options);
+    let lookup = parse::effective_flag_lookup(&schema.flags, options, &program.global_flags());
     let raw: Vec<OsString> = tokens.iter().map(OsString::from).collect();
-    let owned = parse::hyphen_operands(&raw, &schema.flags, options);
+    let owned = parse::hyphen_operands_with_lookup(&raw, &lookup);
     let mut position = Position {
         schema,
         positionals: schema

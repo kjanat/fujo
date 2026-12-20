@@ -3456,3 +3456,16 @@ fn root_help_lists_the_commands_beside_a_default_command() {
     let help = alone.execute(["--help"], RunOptions::default()).stdout;
     assert!(!help.contains("Commands:"), "{help}");
 }
+
+#[test]
+fn builtin_spelling_cannot_claim_a_following_builtin_as_an_application_operand() {
+    let app =
+        noop(Command::new("app").flag(flag::string("noConfig").allow_hyphen_values().optional()))
+            .config(ConfigSettings::new("app").no_config_flag());
+    let help = app.execute(["--no-config", "--help"], RunOptions::default());
+    assert!(help.success(), "{help:?}");
+    assert!(help.stdout.contains("Usage:"), "{help:?}");
+    let result = app.execute(["--noConfig", "--help"], RunOptions::default());
+    assert!(result.success(), "{result:?}");
+    assert!(!result.stdout.contains("Usage:"), "{result:?}");
+}

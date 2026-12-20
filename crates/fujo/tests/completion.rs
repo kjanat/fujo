@@ -2410,3 +2410,51 @@ fn path_checks_restrict_directories_and_keep_file_navigation() {
         }
     }
 }
+
+fn builtin_collision_app() -> fujo::Cli {
+    cli("demo")
+        .config(fujo::config::ConfigSettings::new("demo").no_config_flag())
+        .default(
+            command("demo")
+                .flag(
+                    flag::string("noConfig")
+                        .choices(["application"])
+                        .complete(|_| Ok(vec!["application".into()])),
+                )
+                .arg(
+                    fujo::arg::string("target")
+                        .choices(["fallback"])
+                        .complete(|_| Ok(vec!["fallback".into()])),
+                ),
+        )
+}
+
+#[test]
+fn dynamic_completion_does_not_assign_builtin_spelling_to_application_flag() {
+    let app = builtin_collision_app();
+    assert_eq!(
+        ask(&app, &[], &["--noConfig", "a"]),
+        (0, list(&["application"]))
+    );
+    assert_eq!(
+        ask(&app, &[], &["--no-config", "f"]),
+        (0, list(&["fallback"]))
+    );
+    assert_eq!(ask(&app, &[], &["--no-config=a"]), (1, vec![]));
+}
+
+#[test]
+#[cfg(feature = "shell-tests")]
+fn static_completion_does_not_assign_builtin_spelling_to_application_flag() {
+    // No executable is installed in the shell test workspace; the scripts
+    // must use their own static rules, not the dynamic callback.
+    let app = builtin_collision_app();
+    let cases: &[&[&str]] = &[&["demo", "--noConfig", "a"], &["demo", "--no-config", "f"]];
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        assert_eq!(
+            completion_results(&app, shell, cases),
+            [list(&["application"]), list(&["fallback"])],
+            "{shell:?}"
+        );
+    }
+}
