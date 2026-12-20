@@ -636,3 +636,59 @@ fn a_hyphen_value_path_flag_takes_a_non_unicode_operand_shaped_like_a_flag() {
         assert_eq!(inspect(argv), Err("INVALID_UTF8".into()), "{argv:?}");
     }
 }
+
+#[test]
+fn partial_constraints_only_fail_when_every_completion_of_the_state_fails() {
+    use fujo::command::Constraint;
+    let a = flag::boolean("alpha");
+    let b = flag::boolean("beta");
+    let c = flag::boolean("gamma");
+    let rules = [
+        Constraint::conflicts(&a, &b),
+        Constraint::requires(&a, &b),
+        Constraint::exactly_one((&a, &b, &c)),
+        Constraint::at_most_one((&a, &b, &c)),
+        Constraint::all_or_none((&a, &b, &c)),
+    ];
+    let states = [None, Some(false), Some(true)];
+    for rule in rules {
+        for x in states {
+            for y in states {
+                for z in states {
+                    let partial = |r: &fujo::schema::InputRef| match r.name.as_str() {
+                        "alpha" => x,
+                        "beta" => y,
+                        _ => z,
+                    };
+                    let impossible = (0..8)
+                        .filter(|mask| {
+                            rule.inputs.iter().all(|r| {
+                                let index = match r.name.as_str() {
+                                    "alpha" => 0,
+                                    "beta" => 1,
+                                    _ => 2,
+                                };
+                                partial(r).is_none_or(|value| value == (mask & (1 << index) != 0))
+                            })
+                        })
+                        .all(|mask| {
+                            rule.check(|r| {
+                                let index = match r.name.as_str() {
+                                    "alpha" => 0,
+                                    "beta" => 1,
+                                    _ => 2,
+                                };
+                                mask & (1 << index) != 0
+                            })
+                            .is_err()
+                        });
+                    assert_eq!(
+                        rule.definitely_violated(partial),
+                        impossible,
+                        "{rule:?}: {x:?} {y:?} {z:?}"
+                    );
+                }
+            }
+        }
+    }
+}
