@@ -5,6 +5,7 @@ use crate::schema::InputSchema;
 use crate::typed::ActionInfo;
 use crate::typed::StageInfo;
 use fujo_core::command::ProgramSchema;
+use fujo_core::command::with_flags;
 use fujo_output::visible_width;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -194,7 +195,8 @@ pub fn root_help(program: &ProgramSchema, options: &HelpOptions) -> String {
     if let Some(default) = &program.default
         && program.commands.is_empty()
     {
-        return command_help(default, &program.name, options, Some(program));
+        let default = with_flags(default.clone(), &program.flags);
+        return command_help(&default, &program.name, options, Some(program));
     }
     let mut text = format!(
         "{}{}\n",
@@ -225,11 +227,31 @@ pub fn root_help(program: &ProgramSchema, options: &HelpOptions) -> String {
             .collect(),
         options.width,
     );
-    globals(&mut text, program, options.width);
+    let flags = ordered_flags(&program.flags, options);
+    let spellings = Spellings::of(&program.flags, Some(program), options);
+    let rows = flag_rows(&spellings, &flags, options);
+    globals(&mut text, program, options.width, rows);
+    if program.builtins.help {
+        entries(
+            &mut text,
+            "Help topics",
+            advanced_help_topic(&program.flags, options)
+                .into_iter()
+                .collect(),
+            options.width,
+        );
+    }
     text
 }
 fn shows(flag: &InputSchema, options: &HelpOptions) -> bool {
     !flag.hidden && flag.accepts_argv() && (options.show_advanced || !flag.advanced)
+}
+fn advanced_help_topic(flags: &[InputSchema], options: &HelpOptions) -> Option<Row> {
+    (!options.show_advanced
+        && flags
+            .iter()
+            .any(|flag| flag.advanced && !flag.hidden && flag.accepts_argv()))
+    .then(|| Row::new("--help=all", "Show every option, including advanced ones"))
 }
 /// Group names in display order: the configured order, then declaration
 /// order, then the ungrouped inputs.
@@ -275,8 +297,8 @@ fn groups<'a>(
     }
     sections
 }
-fn ordered_flags<'a>(command: &'a CommandSchema, options: &HelpOptions) -> Vec<&'a InputSchema> {
-    let mut flags: Vec<_> = command.flags.iter().filter(|f| shows(f, options)).collect();
+fn ordered_flags<'a>(flags: &'a [InputSchema], options: &HelpOptions) -> Vec<&'a InputSchema> {
+    let mut flags: Vec<_> = flags.iter().filter(|f| shows(f, options)).collect();
     if let Some(compare) = &options.sort_flags {
         flags.sort_by(|a, b| compare(&a.name, &b.name));
     } else if matches!(options.flag_order, FlagOrder::Alphabetical) {
@@ -301,13 +323,13 @@ struct Spellings<'a> {
 }
 impl<'a> Spellings<'a> {
     fn of(
-        command: &'a CommandSchema,
+        flags: &'a [InputSchema],
         program: Option<&ProgramSchema>,
         options: &HelpOptions,
     ) -> Self {
         Self {
             lookup: crate::parse::flag_lookup(
-                &command.flags,
+                flags,
                 crate::parse::ParseOptions {
                     case_parity: options.case_parity,
                 },
@@ -503,8 +525,8 @@ pub fn command_help(
             options.width,
         );
     }
-    let flags = ordered_flags(command, options);
-    let spellings = Spellings::of(command, program, options);
+    let flags = ordered_flags(&command.flags, options);
+    let spellings = Spellings::of(&command.flags, program, options);
     for (group, members) in groups(&flags, &command.flags, program, options) {
         entries(
             &mut text,
@@ -573,21 +595,11 @@ pub fn command_help(
                 )
             })
             .collect();
-        if !options.show_advanced
-            && command
-                .flags
-                .iter()
-                .any(|flag| flag.advanced && !flag.hidden && flag.accepts_argv())
-        {
-            topics.push(Row::new(
-                "--help=all",
-                "Show every option, including advanced ones",
-            ));
-        }
+        topics.extend(advanced_help_topic(&command.flags, options));
         entries(&mut text, "Help topics", topics, options.width);
     }
     if let Some(program) = program {
-        globals(&mut text, program, options.width);
+        globals(&mut text, program, options.width, Vec::new());
     }
     if !command.examples.is_empty() {
         entries(
@@ -630,7 +642,7 @@ pub fn topic_help(
         ..options.clone()
     };
     let grouped = |input: &&InputSchema| input.group.as_deref() == Some(group);
-    let flags: Vec<_> = ordered_flags(command, &options)
+    let flags: Vec<_> = ordered_flags(&command.flags, &options)
         .into_iter()
         .filter(grouped)
         .collect();
@@ -650,7 +662,11 @@ pub fn topic_help(
     entries(
         &mut text,
         &format!("{group} options"),
-        flag_rows(&Spellings::of(command, program, &options), &flags, &options),
+        flag_rows(
+            &Spellings::of(&command.flags, program, &options),
+            &flags,
+            &options,
+        ),
         options.width,
     );
     format!(
@@ -659,22 +675,18 @@ pub fn topic_help(
         text.trim_start_matches('\n')
     )
 }
-fn globals(text: &mut String, program: &ProgramSchema, width: usize) {
-    let rows = program
-        .global_flags()
-        .into_iter()
-        .map(|flag| {
-            let mut label = String::new();
-            if let Some(short) = flag.short {
-                let _ = write!(label, "{short}, ");
-            }
-            label.push_str(flag.long);
-            if let Some(value) = flag.value {
-                let _ = write!(label, " <{}>", value.hint());
-            }
-            Row::new(label, flag.description)
-        })
-        .collect();
+fn globals(text: &mut String, program: &ProgramSchema, width: usize, mut rows: Vec<Row>) {
+    rows.extend(program.global_flags().into_iter().map(|flag| {
+        let mut label = String::new();
+        if let Some(short) = flag.short {
+            let _ = write!(label, "{short}, ");
+        }
+        label.push_str(flag.long);
+        if let Some(value) = flag.value {
+            let _ = write!(label, " <{}>", value.hint());
+        }
+        Row::new(label, flag.description)
+    }));
     entries(text, "Global options", rows, width);
 }
 /// Choice lists longer than this move to their own line below the entry.
