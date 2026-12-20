@@ -486,46 +486,79 @@ impl Cli {
         if !all.iter().any(|flag| flag.allow_hyphen_values) {
             return vec![false; argv.len()];
         }
-        // Routing only needs to know which words are values. Reading every
-        // declaration at once is enough for that, and keeps a value such as
-        // `--config` out of the config flag's hands.
         let globals = self.schema.global_flags();
         let owned = |flags: &[InputSchema]| {
             let lookup = parse::effective_flag_lookup(flags, options, &globals);
             parse::hyphen_operands_with_lookup(argv, &lookup)
         };
-        let mut probe = Args {
-            tokens: argv.to_vec(),
-            owned: owned(&all),
-        };
-        if self.schema.builtins.help && probe.tokens.first().is_some_and(|s| s == "help") {
-            probe.remove(0);
+        // Config extraction also depends on operand ownership. Probe each
+        // effective scope independently, and accept only a self-consistent route.
+        let mut scopes = vec![(vec![], self.schema.root_command())];
+        fn visit(
+            children: &[CommandSchema],
+            inherited: &[InputSchema],
+            path: &[String],
+            scopes: &mut Vec<(Vec<String>, CommandSchema)>,
+        ) {
+            for child in children {
+                let schema = with_flags(child.clone(), inherited);
+                let mut path = path.to_vec();
+                path.push(child.name.clone());
+                visit(&schema.commands, &schema.inherited_flags(), &path, scopes);
+                scopes.push((path, schema));
+            }
         }
-        if self.config.is_some() {
-            // The run takes some built-ins out before it reads `--config`.
-            // One between the flag and its path would otherwise leave the
-            // path looking like a command. Elsewhere they stay, because a
-            // flag of the routed command may yet own them.
-            let mut removed = vec![];
-            let mut path_at = None;
-            for index in probe.positions() {
-                let token = &probe.tokens[index];
-                if path_at == Some(index) && self.precedes_config(token) {
-                    removed.push(index);
-                    path_at = Some(index + 1);
-                } else {
-                    path_at = (token == "--config").then_some(index + 1);
+        visit(
+            &self.schema.commands,
+            &self.schema.inherited_flags(),
+            &[],
+            &mut scopes,
+        );
+        let mut result = None;
+        for (route, schema) in scopes {
+            let mask = owned(&schema.flags);
+            let mut probe = Args {
+                tokens: argv.to_vec(),
+                owned: mask.clone(),
+            };
+            if self.schema.builtins.help && probe.tokens.first().is_some_and(|s| s == "help") {
+                probe.remove(0);
+            }
+            if self.config.is_some() {
+                // The run takes some built-ins out before it reads `--config`.
+                // One between the flag and its path would otherwise leave the
+                // path looking like a command. Elsewhere they stay, because a
+                // flag of the routed command may yet own them.
+                let mut removed = vec![];
+                let mut path_at = None;
+                for index in probe.positions() {
+                    let token = &probe.tokens[index];
+                    if path_at == Some(index) && self.precedes_config(token) {
+                        removed.push(index);
+                        path_at = Some(index + 1);
+                    } else {
+                        path_at = (token == "--config").then_some(index + 1);
+                    }
                 }
+                for index in removed.into_iter().rev() {
+                    probe.remove(index);
+                }
+                let _ = extract_config(&mut probe, self.schema.no_config_flag);
             }
-            for index in removed.into_iter().rev() {
-                probe.remove(index);
+            if self
+                .invocation(&probe, options)
+                .ok()
+                .flatten()
+                .is_some_and(|found| found.route == route)
+            {
+                if result.is_some() {
+                    // There is no unique route: do not claim a sibling's operands.
+                    return owned(&self.schema.flags);
+                }
+                result = Some(mask);
             }
-            let _ = extract_config(&mut probe, self.schema.no_config_flag);
         }
-        match self.invocation(&probe, options) {
-            Ok(Some(invocation)) => owned(&invocation.schema.flags),
-            _ => owned(&self.schema.flags),
-        }
+        result.unwrap_or_else(|| owned(&self.schema.flags))
     }
     /// Whether the run removes this word before it reads `--config`: an output
     /// mode, a help flag, or `--explain`.
@@ -1069,22 +1102,42 @@ impl Cli {
         let mut route: Vec<String> = vec![];
         let mut matched = false;
         loop {
-            let mut flags = inherited.clone();
-            if let Some(command) = selected {
-                flags.extend(command.schema.flags.clone());
+            // A child is a route only if its own effective flags leave its
+            // name as the first positional word. Sibling declarations must
+            // never determine each other's operand arity.
+            let child_inherited = selected.filter(|_| matched).map_or_else(
+                || inherited.clone(),
+                |parent| with_flags(parent.schema.clone(), &inherited).inherited_flags(),
+            );
+            let globals = self.schema.global_flags();
+            let matches: Vec<_> = children
+                .iter()
+                .filter_map(|child| {
+                    let effective = with_flags(child.schema.clone(), &child_inherited);
+                    let index = command_index(&rest, &effective.flags, options, &globals)?;
+                    let name = &rest.tokens[index];
+                    (name == child.schema.name.as_str()
+                        || child
+                            .schema
+                            .aliases
+                            .iter()
+                            .any(|alias| name == alias.as_str()))
+                    .then_some((child, index))
+                })
+                .collect();
+            if matches.len() > 1 {
+                let mut names: Vec<_> = matches
+                    .iter()
+                    .map(|(c, _)| c.schema.name.as_str())
+                    .collect();
+                names.sort_unstable();
+                return Err(CliError::parse(
+                    "AMBIGUOUS_COMMAND",
+                    format!("Ambiguous command: {}", names.join(", ")),
+                )
+                .suggest("Write the command name before its flags"));
             }
-            for child in children {
-                flags.extend(child.schema.flags.clone());
-            }
-            let index = command_index(&rest, &flags, options);
-            let Some(index) = index else {
-                break;
-            };
-            let name = &rest.tokens[index];
-            if let Some(command) = children.iter().find(|c| {
-                name == c.schema.name.as_str()
-                    || c.schema.aliases.iter().any(|alias| name == alias.as_str())
-            }) {
+            if let Some((command, index)) = matches.first().copied() {
                 let parent = selected.filter(|_| matched);
                 rest.remove(index);
                 matched = true;
@@ -1099,12 +1152,21 @@ impl Cli {
                 if children.is_empty() {
                     break;
                 }
-            } else if selected.is_some_and(|c| {
-                c.schema.args.iter().any(InputSchema::accepts_argv)
-                    || (matched && c.action.is_some())
-            }) {
-                break;
             } else {
+                let flags = selected.map_or_else(
+                    || inherited.clone(),
+                    |c| with_flags(c.schema.clone(), &inherited).flags,
+                );
+                let Some(index) = command_index(&rest, &flags, options, &globals) else {
+                    break;
+                };
+                if selected.is_some_and(|c| {
+                    c.schema.args.iter().any(InputSchema::accepts_argv)
+                        || (matched && c.action.is_some())
+                }) {
+                    break;
+                }
+                let name = &rest.tokens[index];
                 let suggestion = parse::suggest_command(
                     os_text(name)?,
                     children
@@ -1330,11 +1392,17 @@ pub(crate) struct Invocation<'a> {
     steps: Vec<Step>,
     stages: Vec<StageInfo>,
 }
-fn command_index(args: &Args, flags: &[InputSchema], options: ParseOptions) -> Option<usize> {
-    let lookup = parse::flag_lookup(flags, options);
+fn command_index(
+    args: &Args,
+    flags: &[InputSchema],
+    options: ParseOptions,
+    globals: &[fujo_core::command::GlobalFlag<'_>],
+) -> Option<usize> {
+    let lookup = parse::effective_flag_lookup(flags, options, globals);
+    let owned = parse::hyphen_operands_with_lookup(&args.tokens, &lookup);
     let mut i = 0;
     while let Some(raw) = args.tokens.get(i) {
-        if args.owned.get(i).copied().unwrap_or(false) {
+        if owned[i] {
             i += 1;
             continue;
         }
