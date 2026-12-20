@@ -285,7 +285,8 @@ impl ProgramSchema {
         if let Some(prefix) = &self.env_prefix {
             crate::schema::validate_env_prefix(prefix)?;
         }
-        if let Some(alias) = &self.version_alias
+        if self.version.is_some()
+            && let Some(alias) = &self.version_alias
             && (alias.chars().count() != 2 || !alias.starts_with('-') || alias == "--")
         {
             return Err(CliError::new(
@@ -305,14 +306,33 @@ impl ProgramSchema {
                 format!("Version alias {version_short} conflicts with a built-in flag"),
             ));
         }
-        let mut tree = CommandSchema::new(&self.name);
-        tree.flags = self.inherited_flags();
-        tree.validate()?;
-        if self.default.is_some() {
-            self.root_command().validate()?;
+        let globals = self.global_flags();
+        let reserved: Vec<_> = globals
+            .iter()
+            .flat_map(|flag| std::iter::once(flag.long).chain(flag.short))
+            .map(|name| name.trim_start_matches('-'))
+            .collect();
+        let mut root = CommandSchema::new(&self.name);
+        root.flags = self.inherited_flags();
+        root.validate_with_reserved(&reserved)?;
+        let mut names = HashSet::new();
+        for command in &self.commands {
+            for name in std::iter::once(&command.name).chain(&command.aliases) {
+                if !names.insert(name)
+                    || (self.completions && matches!(name.as_str(), "completions" | "__complete"))
+                {
+                    return Err(CliError::new(
+                        "INVALID_SCHEMA",
+                        format!("Duplicate or reserved command '{name}'"),
+                    ));
+                }
+            }
+            with_flags(command.clone(), &root.flags).validate_with_reserved(&reserved)?;
         }
-        tree.commands = self.commands.clone();
-        tree.validate()
+        if self.default.is_some() {
+            self.root_command().validate_with_reserved(&reserved)?;
+        }
+        Ok(())
     }
 }
 
@@ -569,6 +589,10 @@ impl CommandSchema {
             .collect()
     }
     pub fn validate(&self) -> Result<()> {
+        self.validate_with_reserved(&[])
+    }
+
+    fn validate_with_reserved(&self, reserved: &[&str]) -> Result<()> {
         if self.name.is_empty() || self.name.chars().any(char::is_whitespace) {
             return Err(CliError::new(
                 "INVALID_SCHEMA",
@@ -738,6 +762,17 @@ impl CommandSchema {
                 "Multiple stdin inputs must all use broadcast consumption",
             ));
         }
+        // A non-argv input cannot collide with an intercepted spelling.
+        for flag in self.flags.iter().filter(|flag| flag.accepts_argv()) {
+            for name in flag.spellings() {
+                if reserved.contains(&name) {
+                    return Err(CliError::new(
+                        "RESERVED_FLAG",
+                        format!("Flag '{name}' is owned by the CLI"),
+                    ));
+                }
+            }
+        }
         let mut commands = HashSet::new();
         for command in &self.commands {
             for name in std::iter::once(&command.name).chain(&command.aliases) {
@@ -748,7 +783,8 @@ impl CommandSchema {
                     ));
                 }
             }
-            with_flags(command.clone(), &self.inherited_flags()).validate()?;
+            with_flags(command.clone(), &self.inherited_flags())
+                .validate_with_reserved(reserved)?;
         }
         Ok(())
     }
