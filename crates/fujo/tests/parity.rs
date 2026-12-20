@@ -1911,6 +1911,74 @@ fn short_help_keeps_an_enabled_show_advanced_setting() {
 }
 
 #[test]
+fn root_help_lists_global_flags_without_a_default_command() {
+    let app = Cli::new("tool")
+        .flag(
+            flag::string("colorMode")
+                .alias("c")
+                .describe("Select color mode"),
+        )
+        .flag(flag::boolean("trace").advanced())
+        .flag(flag::boolean("internal").hidden())
+        .command(Command::new("build").flag(flag::boolean("release")));
+    let help = app.execute(["--help"], RunOptions::default()).stdout;
+    assert!(help.contains("Global options:"), "{help}");
+    assert!(help.contains("-c, --color-mode <value>"), "{help}");
+    assert!(help.contains("Select color mode"), "{help}");
+    assert!(help.contains("-h, --help"), "{help}");
+    assert!(help.contains("--help=all"), "{help}");
+    for flag in ["--trace", "--internal", "--release"] {
+        assert!(!help.contains(flag), "{help}");
+    }
+    let advanced = app.execute(["--help=all"], RunOptions::default()).stdout;
+    assert!(advanced.contains("--trace"), "{advanced}");
+    assert!(!advanced.contains("--internal"), "{advanced}");
+}
+
+#[test]
+fn root_help_renders_groups_and_keeps_ungrouped_flags_with_builtin_options() {
+    let app = Cli::new("tool")
+        .flag(flag::string("proxy").group("Network"))
+        .flag(flag::string("color").group("Display"))
+        .flag(flag::string("profile"))
+        .command(Command::new("build"));
+    let help = app.execute(["--help"], RunOptions::default()).stdout;
+    let (grouped, global) = help.split_once("\nGlobal options:\n").unwrap();
+    let (network, display) = grouped.split_once("\nDisplay options:\n").unwrap();
+    assert!(network.contains("\nNetwork options:\n  --proxy"), "{help}");
+    assert!(display.starts_with("  --color"), "{help}");
+    assert!(
+        global.contains("--profile") && global.contains("-h, --help"),
+        "{help}"
+    );
+    assert!(
+        !global.contains("--proxy") && !global.contains("--color"),
+        "{help}"
+    );
+
+    let help = app
+        .help(HelpOptions::default().group_order(["Display", "Network"]))
+        .execute(["--help"], RunOptions::default())
+        .stdout;
+    assert!(
+        help.find("\nDisplay options:\n").unwrap() < help.find("\nNetwork options:\n").unwrap(),
+        "{help}"
+    );
+}
+
+#[test]
+fn root_help_for_a_default_schema_includes_global_flags_once() {
+    let color = flag::string("color");
+    let app = Cli::new("tool")
+        .flag(color.clone())
+        .flag(flag::boolean("diagnostics"))
+        .default(Command::new("tool").flag(color));
+    let help = fujo::help::root_help(app.schema(), &HelpOptions::default());
+    assert!(help.contains("--diagnostics"), "{help}");
+    assert_eq!(help.matches("--color <value>").count(), 1, "{help}");
+}
+
+#[test]
 fn help_never_spells_a_flag_like_an_enabled_builtin() {
     let raw = flag::boolean("raw").alias("JSON").describe("Raw output");
     let build = || {
