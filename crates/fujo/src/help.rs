@@ -224,11 +224,9 @@ pub fn root_help(program: &ProgramSchema, options: &HelpOptions) -> String {
             .collect(),
         options.width,
     );
-    let flags = ordered_flags(&program.flags, options);
-    let spellings = Spellings::of(&program.flags, Some(program), options);
+    let root = program.root_command();
     let mut global_rows = vec![];
-    for (group, members) in groups(&flags, &program.flags, Some(program), options) {
-        let rows = flag_rows(&spellings, &members, options);
+    for (group, rows) in flag_sections(&root.flags, Some(program), options) {
         if let Some(group) = group {
             entries(&mut text, &format!("{group} options"), rows, options.width);
         } else {
@@ -240,7 +238,7 @@ pub fn root_help(program: &ProgramSchema, options: &HelpOptions) -> String {
         entries(
             &mut text,
             "Help topics",
-            advanced_help_topic(&program.flags, options)
+            advanced_help_topic(&root.flags, options)
                 .into_iter()
                 .collect(),
             options.width,
@@ -357,6 +355,18 @@ impl<'a> Spellings<'a> {
     fn canonical(&self, flag: &InputSchema) -> String {
         crate::parse::canonical_flag_name_with(&self.lookup, flag)
     }
+}
+fn flag_sections<'a>(
+    flags: &'a [InputSchema],
+    program: Option<&ProgramSchema>,
+    options: &HelpOptions,
+) -> Vec<(Option<&'a str>, Vec<Row>)> {
+    let visible = ordered_flags(flags, options);
+    let spellings = Spellings::of(flags, program, options);
+    groups(&visible, flags, program, options)
+        .into_iter()
+        .map(|(group, members)| (group, flag_rows(&spellings, &members, options)))
+        .collect()
 }
 fn flag_rows(spellings: &Spellings, flags: &[&InputSchema], options: &HelpOptions) -> Vec<Row> {
     flags
@@ -516,13 +526,11 @@ pub fn command_help(
             options.width,
         );
     }
-    let flags = ordered_flags(&command.flags, options);
-    let spellings = Spellings::of(&command.flags, program, options);
-    for (group, members) in groups(&flags, &command.flags, program, options) {
+    for (group, rows) in flag_sections(&command.flags, program, options) {
         entries(
             &mut text,
             &group.map_or("Options".to_owned(), |group| format!("{group} options")),
-            flag_rows(&spellings, &members, options),
+            rows,
             options.width,
         );
     }
@@ -633,10 +641,6 @@ pub fn topic_help(
         ..options.clone()
     };
     let grouped = |input: &&InputSchema| input.group.as_deref() == Some(group);
-    let flags: Vec<_> = ordered_flags(&command.flags, &options)
-        .into_iter()
-        .filter(grouped)
-        .collect();
     let mut text = String::new();
     entries(
         &mut text,
@@ -653,11 +657,10 @@ pub fn topic_help(
     entries(
         &mut text,
         &format!("{group} options"),
-        flag_rows(
-            &Spellings::of(&command.flags, program, &options),
-            &flags,
-            &options,
-        ),
+        flag_sections(&command.flags, program, &options)
+            .into_iter()
+            .find_map(|(name, rows)| (name == Some(group)).then_some(rows))
+            .unwrap_or_default(),
         options.width,
     );
     format!(

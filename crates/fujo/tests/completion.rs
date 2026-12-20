@@ -2515,3 +2515,188 @@ fn static_completion_does_not_assign_builtin_spelling_to_application_flag() {
         );
     }
 }
+
+// The same declarations exercise runtime, direct help and both completion paths.
+fn interface_contract_app(default: bool, named: bool) -> fujo::Cli {
+    let global = flag::string("globalMode")
+        .alias("g")
+        .hidden_alias("globalSecret")
+        .choices(["shared"])
+        .complete(|_| Ok(vec!["shared".into()]))
+        .optional();
+    let mut app = cli("demo")
+        .flag(global.clone())
+        .flag(flag::boolean("advancedFlag").advanced())
+        .flag(flag::boolean("hiddenFlag").hidden())
+        .flag(
+            flag::string("stdinFlag")
+                .stdin_with(fujo::schema::StdinBinding::stdin_only())
+                .optional(),
+        );
+    if default {
+        app = app.default(
+            command("demo")
+                .describe("Default description")
+                .flag(global.clone())
+                .flag(flag::boolean("defaultOnly").group("Default"))
+                .help_topic("default", "Default")
+                .example("demo --default-only", "Example")
+                .arg(fujo::arg::string("target").optional())
+                .action(|_| Ok(())),
+        );
+    }
+    if named {
+        app = app.command(
+            group("group")
+                .flag(global.clone())
+                .flag(
+                    flag::string("parentMode")
+                        .choices(["propagated"])
+                        .propagate()
+                        .optional(),
+                )
+                .flag(flag::boolean("localOnly"))
+                .command(group("middle").command(command("leaf").alias("l").action(|_| Ok(())))),
+        );
+    }
+    app
+}
+
+#[test]
+fn command_interface_contract_across_program_shapes() {
+    use fujo::RunOptions;
+    use fujo::help::{HelpOptions, root_help};
+    for (default, named) in [(false, true), (true, false), (true, true)] {
+        let app = interface_contract_app(default, named);
+        app.validate().unwrap();
+        for advanced in [false, true] {
+            let help = root_help(
+                app.schema(),
+                &HelpOptions::default().show_advanced(advanced),
+            );
+            let runtime = app.execute(
+                [if advanced { "--help=all" } else { "--help" }],
+                RunOptions::default(),
+            );
+            assert!(runtime.success(), "{runtime:?}");
+            assert_eq!(help, runtime.stdout);
+            assert_eq!(help.matches("--global-mode").count(), 1, "{help}");
+            assert_eq!(help.contains("--advanced-flag"), advanced, "{help}");
+            for hidden in [
+                "--hidden-flag",
+                "--stdin-flag",
+                "--globalSecret",
+                "--parent-mode",
+                "--local-only",
+            ] {
+                assert!(!help.contains(hidden), "{help}");
+            }
+            assert_eq!(help.contains("--default-only"), default, "{help}");
+            assert_eq!(help.contains("Default description"), default, "{help}");
+            assert_eq!(help.contains("Commands:"), named, "{help}");
+        }
+        let direct = if default {
+            vec!["--global-mode", "shared"]
+        } else {
+            vec!["group", "middle", "l", "--global-mode", "shared"]
+        };
+        assert!(app.execute(direct, RunOptions::default()).success());
+        if named {
+            let help = app
+                .execute(["group", "middle", "l", "--help"], RunOptions::default())
+                .stdout;
+            assert!(
+                help.contains("--parent-mode") && help.contains("--global-mode"),
+                "{help}"
+            );
+            assert!(
+                !help.contains("--local-only") && !help.contains("--default-only"),
+                "{help}"
+            );
+            assert!(
+                app.execute(
+                    [
+                        "group",
+                        "middle",
+                        "l",
+                        "--global-mode",
+                        "shared",
+                        "--parent-mode",
+                        "propagated"
+                    ],
+                    RunOptions::default()
+                )
+                .success()
+            );
+            assert!(
+                !app.execute(
+                    ["group", "middle", "l", "--local-only"],
+                    RunOptions::default()
+                )
+                .success()
+            );
+            assert_eq!(
+                ask(&app, &[], &["group", "middle", "l", "--global-mode", "s"]),
+                (0, list(&["shared"]))
+            );
+        }
+        if default {
+            assert_eq!(
+                ask(&app, &[], &["--global-mode", "s"]),
+                (0, list(&["shared"]))
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "shell-tests")]
+fn generated_shells_follow_the_same_inheritance_contract() {
+    for (default, named) in [(false, true), (true, false), (true, true)] {
+        let app = interface_contract_app(default, named);
+        let mut cases: Vec<&[&str]> = vec![
+            &["demo", "--global-m"],
+            &["demo", "--global-mode", "s"],
+            &["demo", "--globalSecret", "s"],
+            &["demo", "--advanced-f"],
+        ];
+        let mut expected = vec![
+            list(&["--global-mode"]),
+            list(&["shared"]),
+            list(&["shared"]),
+            list(&["--advanced-flag"]),
+        ];
+        if named {
+            cases.extend([
+                &["demo", "group", "middle", "l", "--global-m"][..],
+                &["demo", "group", "middle", "l", "--global-mode", "s"],
+                &["demo", "group", "middle", "l", "--parent-mode", "p"],
+            ]);
+            expected.extend([
+                list(&["--global-mode"]),
+                list(&["shared"]),
+                list(&["propagated"]),
+            ]);
+        }
+        let visible: &[&[&str]] = &[
+            &["demo", "--hidden-f"],
+            &["demo", "--stdin-f"],
+            &["demo", "--globalS"],
+        ];
+        for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+            assert_eq!(
+                completion_results(&app, shell, &cases),
+                expected,
+                "{shell:?} {default} {named}"
+            );
+            for (case, actual) in visible.iter().zip(completion_results(&app, shell, visible)) {
+                assert!(
+                    actual.is_empty()
+                        || (shell == Shell::PowerShell
+                            && actual == [case.last().unwrap().to_string()]),
+                    "{shell:?} {case:?}: {actual:?}"
+                );
+            }
+        }
+    }
+}
