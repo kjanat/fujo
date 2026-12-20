@@ -40,7 +40,6 @@ pub use fujo_core::command::ProgramSchema;
 use fujo_core::command::with_flags;
 use fujo_core::parse::os_strip_prefix;
 use serde::Serialize;
-use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::ExitCode;
@@ -285,83 +284,7 @@ impl Cli {
         self
     }
     pub fn validate(&self) -> Result<()> {
-        let mut names = BTreeSet::new();
-        let globals = self.schema.global_flags();
-        let reserved: Vec<_> = globals
-            .iter()
-            .flat_map(|flag| std::iter::once(flag.long).chain(flag.short))
-            .map(|name| name.trim_start_matches('-'))
-            .collect();
-        if let Some(prefix) = &self.schema.env_prefix {
-            crate::schema::validate_env_prefix(prefix)?;
-        }
-        let version_short = self
-            .schema
-            .version_short()
-            .trim_start_matches('-')
-            .to_owned();
-        if self.schema.version.is_some() {
-            if version_short.chars().count() != 1 || version_short == "-" {
-                return Err(CliError::new(
-                    "INVALID_SCHEMA",
-                    "A version alias must be a single character",
-                ));
-            }
-            // The built-ins read their short flags first, or lose them to the alias.
-            if globals.iter().any(|flag| {
-                flag.long != "--version" && flag.short == Some(self.schema.version_short())
-            }) {
-                return Err(CliError::new(
-                    "RESERVED_FLAG",
-                    format!("Version alias -{version_short} conflicts with a built-in flag"),
-                ));
-            }
-        }
-        fn check(command: &CommandSchema, reserved: &[&str]) -> Result<()> {
-            command.validate()?;
-            // An input the command line cannot spell collides with nothing.
-            for flag in command.flags.iter().filter(|flag| flag.accepts_argv()) {
-                for name in std::iter::once(&flag.name)
-                    .chain(flag.aliases.iter().map(|a| &a.name))
-                    .chain(flag.negated_name.iter())
-                {
-                    if reserved.contains(&name.as_str()) {
-                        return Err(CliError::new(
-                            "RESERVED_FLAG",
-                            format!("Flag '{name}' is owned by the CLI"),
-                        ));
-                    }
-                }
-            }
-            let propagated = command.inherited_flags();
-            for child in &command.commands {
-                check(&with_flags(child.clone(), &propagated), reserved)?;
-            }
-            Ok(())
-        }
-        let mut root = CommandSchema::new(self.schema.name.clone());
-        root.description = self.schema.description.clone();
-        root.flags = self.schema.inherited_flags();
-        check(&root, &reserved)?;
-        // CLI-wide flags are inherited at every depth, including during validation.
-        let globals = self.schema.inherited_flags();
-        for command in &self.schema.commands {
-            for name in std::iter::once(&command.name).chain(&command.aliases) {
-                if !names.insert(name)
-                    || (self.schema.completions && (name == "completions" || name == "__complete"))
-                {
-                    return Err(CliError::new(
-                        "INVALID_SCHEMA",
-                        format!("Duplicate or reserved command '{name}'"),
-                    ));
-                }
-            }
-            check(&with_flags(command.clone(), &globals), &reserved)?;
-        }
-        if self.schema.default.is_some() {
-            check(&self.schema.root_command(), &reserved)?;
-        }
-        Ok(())
+        self.schema.validate()
     }
     /// Execute with injected environment, stdin, prompts, and filesystem data.
     pub fn execute(

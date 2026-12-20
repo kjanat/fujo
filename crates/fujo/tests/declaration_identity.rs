@@ -306,3 +306,36 @@ fn re_registered_global_still_conflicts_with_an_independent_descendant() {
     );
     assert_eq!(result.error.unwrap().code, "INVALID_SCHEMA");
 }
+
+#[test]
+fn runtime_and_standalone_validate_the_same_effective_program() {
+    use fujo::cli::Builtins;
+    use fujo::{Cli, Command, flag};
+    let cases = [
+        Cli::new("demo").flag(flag::string("json")),
+        Cli::new("demo").default(Command::new("demo").flag(flag::boolean("mode").alias("h"))),
+        Cli::new("demo").command(
+            Command::new("parent").command(Command::new("child").flag(flag::boolean("quiet"))),
+        ),
+        #[cfg(feature = "completion")]
+        Cli::new("demo")
+            .completions()
+            .command(Command::new("run").alias("__complete")),
+        Cli::new("demo")
+            .command(Command::new("run"))
+            .command(Command::new("other").alias("run")),
+    ];
+    for app in cases {
+        let runtime = app.validate().unwrap_err();
+        let standalone = app.schema().validate().unwrap_err();
+        assert_eq!(
+            (runtime.code, runtime.message),
+            (standalone.code, standalone.message)
+        );
+    }
+    let external = Cli::new("demo")
+        .builtins(Builtins::none())
+        .command(Command::new("run").flag(flag::string("help").alias("h")));
+    assert!(external.validate().is_ok());
+    assert!(external.schema().validate().is_ok());
+}
