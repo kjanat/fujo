@@ -722,6 +722,8 @@ inputs provide no suggestions. `.suggestions(["origin", "upstream"])` offers
 values without restricting what the parser accepts. After `--`, completion
 treats words as arguments. Bash scripts support Bash 3.2 and newer, including path completion.
 Zsh scripts work when sourced or installed as `_mycli` in `fpath`.
+Regenerate and reload completion scripts after upgrading Fujo. Installed
+scripts keep the fallback rules from the version that generated them.
 
 PowerShell completes paths, including `--config=PATH`. Some versions, including
 7.6, reject empty completion results. On those versions the script returns
@@ -753,6 +755,12 @@ configuration discovery. Exit status 1 tells the script to use its static
 completions, which also happens when the program is missing. An input with a
 completer then offers what it declares beside it: its choices, its
 `.suggestions(...)`, or file names for a path.
+
+A successful callback owns the answer, even when it returns an empty list.
+A missing provider or a callback error allows static fallback. If command names
+are also available, a failed callback still leaves those names in the reply.
+Directory checks restrict fallback to existing directories. Completing a path
+with `.create()` never creates it.
 
 Scripts contain this call only when a program declares a completer or a
 constraint that excludes inputs. With such constraints, `--create` no longer

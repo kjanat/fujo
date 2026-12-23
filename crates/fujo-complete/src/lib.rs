@@ -657,7 +657,7 @@ fn posix_short(nodes: &[CompletionNode]) -> String {
     script
 }
 
-fn posix_values(values: &Values, bash: bool) -> String {
+fn posix_values(values: &Values, bash: bool, function: &str) -> String {
     // The static rules run only after the program declined to answer.
     let values = values.fallback();
     if let Values::Collection {
@@ -679,7 +679,7 @@ fn posix_values(values: &Values, bash: bool) -> String {
             });
             script.push_str("      prefix+=\"${value_cur%%=*}=\"; value_cur=\"${value_cur#*=}\"\n");
         }
-        script.push_str(&posix_values(element, bash));
+        script.push_str(&posix_values(element, bash, function));
         return script;
     }
     let mut script = String::new();
@@ -697,10 +697,7 @@ fn posix_values(values: &Values, bash: bool) -> String {
             let directories = matches!(values, Values::Directories);
             if bash {
                 let mode = if directories { "-d" } else { "-f" };
-                let _ = writeln!(
-                    script,
-                    "      compopt -o filenames 2>/dev/null\n      COMPREPLY=(); while IFS= read -r token; do COMPREPLY+=(\"$prefix$token\"); done < <(compgen {mode} -- \"$value_cur\")"
-                );
+                let _ = writeln!(script, "      COMPREPLY=(); files={mode}");
             } else if directories {
                 // _files -/ retries with all files when no directory matches.
                 script.push_str("      _path_files -/; return\n");
@@ -719,12 +716,100 @@ fn posix_values(values: &Values, bash: bool) -> String {
         Values::Collection { .. } | Values::Dynamic(_) => unreachable!(),
     }
     if bash {
-        script.push_str(BASH_DISCARD);
+        let _ = writeln!(script, "      {function}_finish; return");
     }
     script
 }
+
 /// Readline replaces only the suffix after its last word-break character.
-const BASH_DISCARD: &str = "      local discard='' part='' rest=\"$cur\" char\n      while [[ -n $rest ]]; do\n        char=\"${rest%\"${rest#?}\"}\"; rest=\"${rest#?}\"; part+=\"$char\"\n        [[ $COMP_WORDBREAKS == *\"$char\"* ]] && discard=\"$part\"\n      done\n      if [[ -n $discard ]]; then for i in \"${!COMPREPLY[@]}\"; do COMPREPLY[i]=\"${COMPREPLY[i]#\"$discard\"}\"; done; fi\n      return\n";
+/// A glob preserves each file name as one word, including embedded newlines
+/// on Bash 3.2, where compgen has no array output.
+fn bash_finish(function: &str) -> String {
+    let mut script = format!(
+        r#"{function}_finish() {{
+  local discard='' unquoted open_quote i token
+  if [[ -z $files ]]; then
+    {function}_unquote "$cur" ''
+  else
+    local prefix="$prefix"
+    {function}_unquote "$prefix" ''
+    prefix="$unquoted"
+    {function}_unquote "$value_cur" "$prefix"
+"#
+    );
+    script.push_str(
+        r#"    compopt -o filenames 2>/dev/null || :
+    local search="$unquoted" tilde='' home=''
+    if [[ $value_cur == '~'* && $search == '~'*/* ]]; then
+      tilde="${search%%/*}"
+      # Only expand literal account names and directory references such as ~+.
+      if [[ $tilde == '~' ]]; then
+        home=$HOME
+      elif [[ ${tilde#?} != *[!a-zA-Z0-9_.+-]* ]]; then
+        home=$(compgen -W "$tilde")
+      fi
+      [[ -n $home ]] && search="$home/${search#*/}"
+    fi
+    local fixed='' typed
+    if [[ $discard == "$prefix"?* ]]; then
+      fixed="${discard#"$prefix"}"
+      [[ -n $home ]] && fixed="$home/${fixed#*/}"
+    fi
+    while IFS= read -r -d '' token; do
+      [[ -n $token ]] || continue
+      [[ $files != -d || -d $token ]] || continue
+      # Readline cannot replace the text before a word break. A case
+      # difference there is safe only if the typed path names the same entry.
+      if [ "${token:0:${#fixed}}" != "$fixed" ]; then
+        typed="$fixed${token:${#fixed}}"
+        [[ $typed -ef $token ]] || continue
+        token=$typed
+      fi
+      # Readline cannot stat a partial path or a path with an attached
+      # option or collection prefix. Supply the slash in those cases.
+      if [[ -d $token && $discard != "$prefix" ]]; then
+        if compopt -o nospace 2>/dev/null || [[ -n $fixed ]]; then token+='/'; fi
+      fi
+      # Preserve the match's actual case even when nocaseglob is enabled.
+      [[ -n $home ]] && token="$tilde/${token#"$home/"}"
+      COMPREPLY+=("$prefix$token")
+    done < <(
+      # Isolate glob options from the interactive shell.
+      set +f
+      unset GLOBIGNORE
+      shopt -u failglob
+      # Bash 5.2+ otherwise omits . and .. even for an explicit dot prefix.
+      shopt -u globskipdots 2>/dev/null || :
+      shopt -s dotglob nullglob
+      # Readline's matching options are independent of Bash's nocaseglob.
+      local settings leaf stem name
+      settings=$(bind -v 2>/dev/null)
+      if [[ $settings == *'set completion-ignore-case on'* ]]; then
+        shopt -s nocaseglob
+        leaf="${search##*/}"
+        if [[ $settings == *'set completion-map-case on'* && $leaf == *[-_]* ]]; then
+          # Glob the literal prefix, then compare the basename with - and _
+          # folded together. The original spelling goes back to Readline.
+          shopt -s nocasematch
+          stem="${search%"$leaf"}${leaf%%[-_]*}"
+          for token in "$stem"*; do
+            name="${token##*/}"
+            [[ ${name//-/_} == "${leaf//-/_}"* ]] && printf '%s\0' "$token"
+          done
+          exit 0
+        fi
+      fi
+      printf '%s\0' "$search"*
+    )
+  fi
+  if [[ -n $discard ]]; then
+    for i in "${!COMPREPLY[@]}"; do COMPREPLY[i]="${COMPREPLY[i]#"$discard"}"; done
+  fi
+}
+"#,
+    );
+    script
+}
 
 /// Ask the program for candidates before the static rules run. Exit status
 /// 0 makes its answer final, even when it is empty.
@@ -732,7 +817,37 @@ fn posix_dynamic(program: &ProgramSchema, function: &str, bash: bool) -> String 
     let name = quote(&program.name);
     if bash {
         format!(
-            "  local dynamic unquoted\n  local -a argv=()\n  for token in \"${{words[@]:1:cword-1}}\" \"$cur\"; do\n    {function}_unquote \"$token\"; argv+=(\"$unquoted\")\n  done\n  if dynamic=$(command {name} __complete -- \"${{argv[@]}}\" 2>/dev/null); then\n    COMPREPLY=()\n    while IFS= read -r token; do\n      [[ -n $token ]] || continue\n      [[ $token == *[!A-Za-z0-9_@%+=:,./-]* ]] && printf -v token %q \"$token\"\n      COMPREPLY+=(\"$token\")\n    done <<< \"$dynamic\"\n{BASH_DISCARD}  fi\n"
+            r#"  local dynamic unquoted open_quote discard=''
+  local -a argv=()
+  for token in "${{words[@]:1:cword-1}}"; do
+    {function}_unquote "$token"; argv+=("$unquoted")
+  done
+  {function}_unquote "$cur" ''
+  argv+=("$unquoted")
+  if dynamic=$(command {name} __complete -- "${{argv[@]}}" 2>/dev/null); then
+    local escaped_apostrophe="'\\''"
+    COMPREPLY=()
+    while IFS= read -r token; do
+      [[ -n $token ]] || continue
+      # Both the provider reply and Readline's fixed prefix are unquoted.
+      token="${{token#"$discard"}}"
+      case $open_quote in
+        "'") token="${{token//\'/$escaped_apostrophe}}" ;;
+        '"')
+          token="${{token//\\/\\\\}}"
+          token="${{token//\"/\\\"}}"
+          token="${{token//\$/\\\$}}"
+          token="${{token//\`/\\\`}}"
+          ;;
+        *) [[ $token == *[!A-Za-z0-9_@%+=:,./-]* ]] && printf -v token %q "$token" ;;
+      esac
+      # Readline mistakes an escaped quote at the end for the closing quote.
+      if [[ -n $open_quote && $token == *"$open_quote" ]]; then token+="$open_quote"; fi
+      COMPREPLY+=("$token")
+    done <<< "$dynamic"
+    return
+  fi
+"#
         )
     } else {
         // Zsh ties a local `path` to `PATH`, so this runs before the scan
@@ -742,7 +857,8 @@ fn posix_dynamic(program: &ProgramSchema, function: &str, bash: bool) -> String 
         )
     }
 }
-/// Remove one level of shell quoting without evaluating anything.
+/// Remove one level of shell quoting without evaluating anything. During
+/// insertion, record the last unquoted word break relative to the given prefix.
 fn bash_unquote(function: &str) -> String {
     format!(
         r#"{function}_unquote() {{
@@ -757,9 +873,12 @@ fn bash_unquote(function: &str) -> String {
       else out+="$char"; fi
     elif [[ $char == "'" || $char == '"' ]]; then quote="$char"
     elif [[ $char == '\' && -n $text ]]; then out+="${{text:0:1}}"; text="${{text:1}}"
-    else out+="$char"; fi
+    else
+      out+="$char"
+      if (( $# == 2 )) && [[ $COMP_WORDBREAKS == *"$char"* ]]; then discard="$2$out"; fi
+    fi
   done
-  unquoted="$out"
+  unquoted="$out"; open_quote="$quote"
 }}
 "#
     )
@@ -786,9 +905,9 @@ fn posix(
         let anchor = if bash { "  for ((i=" } else { "  local cur=" };
         let scan = script.rfind(anchor).unwrap_or(script.len());
         script.insert_str(scan, &posix_dynamic(program, function, bash));
-        if bash {
-            script.insert_str(0, &bash_unquote(function));
-        }
+    }
+    if bash {
+        script.insert_str(0, &bash_unquote(function));
     }
     let OperandSets {
         known,
@@ -876,7 +995,7 @@ fn posix(
                 .collect::<Vec<_>>()
                 .join("|");
             let _ = writeln!(script, "    {patterns})");
-            script.push_str(&posix_values(&values, bash));
+            script.push_str(&posix_values(&values, bash, function));
             script.push_str("      ;;\n");
         }
     }
@@ -895,7 +1014,7 @@ fn posix(
                         "    if [[ $path == {} ]] && {position}; then\n      value_cur=\"$cur\"; prefix=''",
                         quote(&node.path)
                     );
-                    script.push_str(&posix_values(&positional.values, bash));
+                    script.push_str(&posix_values(&positional.values, bash, function));
                     script.push_str("    fi\n");
                     continue;
                 }
@@ -951,7 +1070,9 @@ fn posix(
         });
     }
     if bash {
-        script.push_str("  candidates+=(\"${extra[@]}\")\n  COMPREPLY=(); for token in \"${candidates[@]}\"; do [[ $token == \"$cur\"* ]] && COMPREPLY+=(\"$token\"); done\n  if [[ -n $files ]]; then\n    compopt -o filenames 2>/dev/null\n    while IFS= read -r token; do COMPREPLY+=(\"$token\"); done < <(compgen \"$files\" -- \"$cur\")\n  fi\n}\n");
+        script.push_str("  candidates+=(\"${extra[@]}\")\n  COMPREPLY=(); for token in \"${candidates[@]}\"; do [[ $token == \"$cur\"* ]] && COMPREPLY+=(\"$token\"); done\n  if [[ -n $files ]]; then\n    value_cur=\"$cur\"; prefix=''\n");
+        let _ = writeln!(script, "    {function}_finish\n  fi\n}}");
+        script.push_str(&bash_finish(function));
         let _ = writeln!(script, "complete -F {function} -- {}", quote(&program.name));
     } else {
         script.push_str(
@@ -1457,7 +1578,12 @@ fn powershell(program: &ProgramSchema, nodes: &[CompletionNode]) -> String {
   $completeFiles = {{
     param($text, $prefix = '', [switch]$Directories)
     $matches = @([System.Management.Automation.CompletionCompleters]::CompleteFilename($text))
-    if ($Directories) {{ $matches = @($matches | Where-Object ResultType -eq 'ProviderContainer') }}
+    if ($Directories) {{
+      # Registry keys are containers too. CompleteFilename supplies the full path in ToolTip.
+      $matches = @($matches | Where-Object {{
+        $_.ResultType -eq 'ProviderContainer' -and [System.IO.Directory]::Exists($_.ToolTip)
+      }})
+    }}
     if ($matches.Count) {{
       foreach ($match in $matches) {{ [System.Management.Automation.CompletionResult]::new($prefix + $match.CompletionText, $match.ListItemText, $match.ResultType, $match.ToolTip) }}
     }} else {{ & $noResults ($prefix + $text) }}

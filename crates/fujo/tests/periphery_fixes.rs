@@ -237,7 +237,7 @@ mod completion {
         );
         assert!(
             bash.contains(
-                "    'db:--config')\n      compopt -o filenames 2>/dev/null\n      COMPREPLY=(); while IFS= read -r token"
+                "    'db:--config')\n      COMPREPLY=(); files=-f\n      _demo_complete_finish"
             ),
             "{bash}"
         );
@@ -332,7 +332,7 @@ mod completion {
     fn bash_reassembles_readline_words_before_matching() {
         let bash = generate(app().schema(), Shell::Bash);
         assert!(bash.contains("_comp_get_words -n =: cur prev words cword"));
-        assert!(bash.contains("[[ $COMP_WORDBREAKS == *\"$char\"* ]] && discard=\"$part\""));
+        assert!(bash.contains("[[ $COMP_WORDBREAKS == *\"$char\"* ]]; then discard=\"$2$out\""));
         let zsh = generate(app().schema(), Shell::Zsh);
         assert!(!zsh.contains("COMP_WORDBREAKS"));
     }
