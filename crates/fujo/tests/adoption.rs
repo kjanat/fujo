@@ -73,6 +73,31 @@ fn short_aliases_are_case_sensitive() {
 }
 
 #[test]
+fn short_values_accept_one_equals_separator() {
+    let config = flag::string("config").alias("c");
+    let app = Cli::new("demo").default(
+        Command::new("run")
+            .inputs((flag::boolean("verbose").alias("v"), config.clone()))
+            .action(|_, _, ()| Ok(())),
+    );
+    for (argv, expected) in [
+        (vec!["-c=/path/config.json"], "/path/config.json"),
+        (vec!["-vc=key=value"], "key=value"),
+        (vec!["-c="], ""),
+        (vec!["-c==file"], "=file"),
+        (vec!["-c", "=file"], "=file"),
+        (vec!["-ckey=value"], "key=value"),
+    ] {
+        let result = app.execute(argv, RunOptions::default());
+        assert!(result.success(), "{:?}", result.error);
+        assert_eq!(
+            result.resolved.unwrap().get(&config).unwrap().as_deref(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
 fn optional_values_attach_and_leave_the_next_word_positional() {
     let color = flag::enumeration("color", ["auto", "always", "never"])
         .alias("C")
@@ -87,6 +112,7 @@ fn optional_values_attach_and_leave_the_next_word_positional() {
         (vec!["--color", "input"], "auto"),
         (vec!["--color=always", "input"], "always"),
         (vec!["-Calways", "input"], "always"),
+        (vec!["-C=always", "input"], "always"),
         (vec!["-C", "input"], "auto"),
     ] {
         let result = app.execute(argv, RunOptions::default());
@@ -396,7 +422,10 @@ fn native_path_inputs_preserve_bytes_on_unix() {
     long.push(&path);
     let mut short = OsString::from("-i");
     short.push(&path);
+    let mut short_equals = OsString::from("-i=");
+    short_equals.push(&path);
     for argv in [
+        vec![short_equals],
         vec![path.clone()],
         vec!["--input".into(), path],
         vec![long],

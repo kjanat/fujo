@@ -469,6 +469,9 @@ let body = flag::string("body").stdin_with(StdinBinding::stdin_only());
 | `.negatable()`           | `--no-dry-run`, `--noDryRun`, and `--no-dryRun` for `dryRun`    |
 | `stdin_only()`           | piped input only; the flag has no spelling, help, or completion |
 
+Short options that require a value accept `-c file`, `-cfile`, or `-c=file`.
+Use `-c=` for an empty value and `-c==file` for the literal value `=file`.
+
 The long form of a variadic flag collects several values, whether the first is
 separate or attached: `--path=src lib` gives `src` and `lib`. The short form
 `-p src` takes exactly one. A separate boolean value must be a
@@ -835,8 +838,8 @@ let color = flag::enumeration("color", ["auto", "always", "never"])
     .optional_value("auto".to_owned());
 ```
 
-`--color` and `-C` select `auto`. Explicit values attach as `--color=always`
-or `-Calways`; the next word remains a positional. Omitting the option leaves
+`--color` and `-C` select `auto`. Explicit values attach as `--color=always`,
+`-C=always`, or `-Calways`. The next word remains a positional. Omitting the option leaves
 it unset unless `.default(...)` supplies an ordinary default. The schema exposes
 `ValueArity::{None, Required, Optional}`, and all completion generators respect
 whether a separate word is consumed.
