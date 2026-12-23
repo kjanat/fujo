@@ -125,6 +125,15 @@ pub struct GlobalFlag<'a> {
     pub value: Option<GlobalValue>,
     pub description: &'static str,
 }
+impl GlobalFlag<'_> {
+    /// Whether a token like `--name=value` is intercepted by the host.
+    pub fn accepts_inline_value(&self) -> bool {
+        matches!(
+            self.long,
+            "--help" | "--json" | "--quiet" | "--config" | "--completions"
+        )
+    }
+}
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 pub struct ProgramSchema {
@@ -314,7 +323,7 @@ impl ProgramSchema {
             .collect();
         let mut root = CommandSchema::new(&self.name);
         root.flags = self.inherited_flags();
-        root.validate_with_reserved(&reserved)?;
+        root.validate_with_reserved(&reserved, &root.flags)?;
         let mut names = HashSet::new();
         for command in &self.commands {
             for name in std::iter::once(&command.name).chain(&command.aliases) {
@@ -327,10 +336,17 @@ impl ProgramSchema {
                     ));
                 }
             }
-            with_flags(command.clone(), &root.flags).validate_with_reserved(&reserved)?;
+            command.validate_with_reserved(&reserved, &command.effective_flags(&root.flags))?;
         }
-        if self.default.is_some() {
-            self.root_command().validate_with_reserved(&reserved)?;
+        if let Some(default) = &self.default {
+            if !default.commands.is_empty() {
+                return Err(CliError::new(
+                    "INVALID_SCHEMA",
+                    "The default command cannot have subcommands",
+                )
+                .suggest("Register named commands on the program alongside the default command"));
+            }
+            default.validate_with_reserved(&reserved, &default.effective_flags(&root.flags))?;
         }
         Ok(())
     }
@@ -593,28 +609,28 @@ impl CommandSchema {
         self
     }
 
-    /// Inputs of this effective command inherited by its children.
-    pub fn inherited_flags(&self) -> Vec<InputSchema> {
-        self.flags
-            .iter()
-            .filter(|flag| flag.propagate)
-            .cloned()
-            .collect()
-    }
-    pub fn validate(&self) -> Result<()> {
-        self.validate_with_reserved(&[])
+    /// Compose this scope without copying arguments, actions or descendant commands.
+    pub fn effective_flags(&self, inherited: &[InputSchema]) -> Vec<InputSchema> {
+        compose_flags(self.flags.clone(), inherited)
     }
 
-    fn validate_with_reserved(&self, reserved: &[&str]) -> Result<()> {
+    /// Inputs of this effective command inherited by its children.
+    pub fn inherited_flags(&self) -> Vec<InputSchema> {
+        propagated_flags(&self.flags)
+    }
+    pub fn validate(&self) -> Result<()> {
+        self.validate_with_reserved(&[], &self.flags)
+    }
+
+    fn validate_with_reserved(&self, reserved: &[&str], flags: &[InputSchema]) -> Result<()> {
         if self.name.is_empty() || self.name.chars().any(char::is_whitespace) {
             return Err(CliError::new(
                 "INVALID_SCHEMA",
                 "Command names must be non-empty and contain no whitespace",
             ));
         }
-        for (i, input) in self.flags.iter().chain(&self.args).enumerate() {
-            if self
-                .flags
+        for (i, input) in flags.iter().chain(&self.args).enumerate() {
+            if flags
                 .iter()
                 .chain(&self.args)
                 .take(i)
@@ -627,11 +643,10 @@ impl CommandSchema {
                 .suggest("Reuse clones of the same input handle when composing declarations"));
             }
         }
-        for input in self.flags.iter().chain(&self.args) {
+        for input in flags.iter().chain(&self.args) {
             for target in input.conflicts.iter().chain(&input.requires) {
                 if (target.name == input.name && target.surface == input.surface)
-                    || !self
-                        .flags
+                    || !flags
                         .iter()
                         .chain(&self.args)
                         .any(|other| other.name == target.name && other.surface == target.surface)
@@ -653,7 +668,7 @@ impl CommandSchema {
                 ConstraintKind::Conflicts | ConstraintKind::Requires
             );
             let known = constraint.inputs.iter().all(|target| {
-                self.flags
+                flags
                     .iter()
                     .chain(&self.args)
                     .any(|input| input.name == target.name && input.surface == target.surface)
@@ -695,8 +710,7 @@ impl CommandSchema {
                 )
                 .suggest("Use lowercase letters, digits, and hyphens, starting with a letter"));
             }
-            if !self
-                .flags
+            if !flags
                 .iter()
                 .chain(&self.args)
                 .any(|input| input.group.as_deref() == Some(topic.group.as_str()))
@@ -711,7 +725,7 @@ impl CommandSchema {
             }
         }
         let mut names = HashSet::new();
-        for flag in &self.flags {
+        for flag in flags {
             flag.validate_definition()?;
             if flag.surface != Surface::Flag {
                 return Err(CliError::new(
@@ -759,8 +773,7 @@ impl CommandSchema {
             }
             optional |= !arg.required;
         }
-        let consumers: Vec<_> = self
-            .flags
+        let consumers: Vec<_> = flags
             .iter()
             .chain(&self.args)
             .filter_map(|s| s.stdin)
@@ -776,7 +789,7 @@ impl CommandSchema {
             ));
         }
         // A non-argv input cannot collide with an intercepted spelling.
-        for flag in self.flags.iter().filter(|flag| flag.accepts_argv()) {
+        for flag in flags.iter().filter(|flag| flag.accepts_argv()) {
             for name in flag.spellings() {
                 if reserved.contains(&name) {
                     return Err(CliError::new(
@@ -786,6 +799,7 @@ impl CommandSchema {
                 }
             }
         }
+        let inherited = propagated_flags(flags);
         let mut commands = HashSet::new();
         for command in &self.commands {
             for name in std::iter::once(&command.name).chain(&command.aliases) {
@@ -796,28 +810,44 @@ impl CommandSchema {
                     ));
                 }
             }
-            with_flags(command.clone(), &self.inherited_flags())
-                .validate_with_reserved(reserved)?;
+            command.validate_with_reserved(reserved, &command.effective_flags(&inherited))?;
         }
         Ok(())
     }
 }
-pub fn with_flags(mut schema: CommandSchema, inherited: &[InputSchema]) -> CommandSchema {
-    let mut flags: Vec<InputSchema> = vec![];
+
+/// Select the flags passed from an effective scope to its children.
+pub fn propagated_flags(flags: &[InputSchema]) -> Vec<InputSchema> {
+    flags
+        .iter()
+        .filter(|flag| flag.propagate)
+        .cloned()
+        .collect()
+}
+
+fn compose_flags(mut local: Vec<InputSchema>, inherited: &[InputSchema]) -> Vec<InputSchema> {
+    let mut flags: Vec<InputSchema> = Vec::with_capacity(inherited.len() + local.len());
     for input in inherited {
-        let existing = schema
-            .flags
-            .iter_mut()
-            .chain(flags.iter_mut())
-            .find(|existing| existing.name == input.name && !existing.conflicts_with(input));
-        if let Some(existing) = existing {
-            // Sharing a clone at a narrower scope must not stop propagation.
+        let shared = |other: &InputSchema| other.name == input.name && !other.conflicts_with(input);
+        if let Some(existing) = flags.iter_mut().find(|f| shared(f)) {
             existing.declaration.propagate |= input.propagate;
-        } else {
-            flags.push(input.clone());
+            continue;
         }
+        if let Some(index) = local.iter().position(shared) {
+            if !input.propagate {
+                continue;
+            }
+            // A re-registered global keeps its original place ahead of flags
+            // introduced by this command, even when its local clone comes last.
+            local.remove(index);
+        }
+        flags.push(input.clone());
     }
-    flags.extend(schema.flags);
-    schema.flags = flags;
+    flags.extend(local);
+    flags
+}
+
+pub fn with_flags(mut schema: CommandSchema, inherited: &[InputSchema]) -> CommandSchema {
+    schema.flags = compose_flags(schema.flags, inherited);
     schema
 }

@@ -191,6 +191,14 @@ impl Row {
 }
 
 pub fn root_help(program: &ProgramSchema, options: &HelpOptions) -> String {
+    let mut defaults;
+    let options = if options.env_prefix.is_none() && program.env_prefix.is_some() {
+        defaults = options.clone();
+        defaults.env_prefix.clone_from(&program.env_prefix);
+        &defaults
+    } else {
+        options
+    };
     if program.default.is_some() {
         let default = program.root_command();
         return command_help(&default, &program.name, options, Some(program));
@@ -226,7 +234,7 @@ pub fn root_help(program: &ProgramSchema, options: &HelpOptions) -> String {
     );
     let root = program.root_command();
     let mut global_rows = vec![];
-    for (group, rows) in flag_sections(&root.flags, Some(program), options) {
+    for (group, rows) in flag_sections(&root.flags, Some(program), options, true) {
         if let Some(group) = group {
             entries(&mut text, &format!("{group} options"), rows, options.width);
         } else {
@@ -338,6 +346,36 @@ impl<'a> Spellings<'a> {
             ),
         }
     }
+    // A named command can own a spelling synthesized at the root. Only
+    // advertise global spellings that still reach the same flag on every route.
+    fn retain_global_spellings(
+        &mut self,
+        commands: &[CommandSchema],
+        inherited: &[InputSchema],
+        program: &ProgramSchema,
+        options: &HelpOptions,
+    ) {
+        for command in commands {
+            let flags = command.effective_flags(inherited);
+            let scope = Spellings::of(&flags, Some(program), options);
+            self.lookup.retain(|name, (flag, negated)| {
+                !program.flags.iter().any(|global| global.name == flag.name)
+                    || scope
+                        .lookup
+                        .get(name)
+                        .is_some_and(|(target, n)| target.name == flag.name && n == negated)
+            });
+            if !command.commands.is_empty() {
+                self.retain_global_spellings(
+                    &command.commands,
+                    &fujo_core::command::propagated_flags(&flags),
+                    program,
+                    options,
+                );
+            }
+        }
+    }
+
     /// The kebab form of a spelling, when it reaches this flag.
     fn kebab(&self, flag: &InputSchema, name: &str, negated: bool) -> Option<String> {
         if name.contains('-') {
@@ -360,9 +398,22 @@ fn flag_sections<'a>(
     flags: &'a [InputSchema],
     program: Option<&ProgramSchema>,
     options: &HelpOptions,
+    root: bool,
 ) -> Vec<(Option<&'a str>, Vec<Row>)> {
     let visible = ordered_flags(flags, options);
-    let spellings = Spellings::of(flags, program, options);
+    let mut spellings = Spellings::of(flags, program, options);
+    if root
+        && options.case_parity
+        && let Some(program) = program
+        && !program.flags.is_empty()
+    {
+        spellings.retain_global_spellings(
+            &program.commands,
+            &program.inherited_flags(),
+            program,
+            options,
+        );
+    }
     groups(&visible, flags, program, options)
         .into_iter()
         .map(|(group, members)| (group, flag_rows(&spellings, &members, options)))
@@ -526,7 +577,7 @@ pub fn command_help(
             options.width,
         );
     }
-    for (group, rows) in flag_sections(&command.flags, program, options) {
+    for (group, rows) in flag_sections(&command.flags, program, options, siblings.is_some()) {
         entries(
             &mut text,
             &group.map_or("Options".to_owned(), |group| format!("{group} options")),
@@ -657,7 +708,7 @@ pub fn topic_help(
     entries(
         &mut text,
         &format!("{group} options"),
-        flag_sections(&command.flags, program, &options)
+        flag_sections(&command.flags, program, &options, false)
             .into_iter()
             .find_map(|(name, rows)| (name == Some(group)).then_some(rows))
             .unwrap_or_default(),
