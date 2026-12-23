@@ -242,26 +242,53 @@ fn bash_readline_replaces_only_the_suffix_of_a_directory() {
     std::fs::create_dir(dir.path().join("work:tree")).unwrap();
     let checker = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../scripts/check-completion-bash.py");
-    let output = run_in(
-        dir.path(),
-        "python3",
-        &[checker.to_str().unwrap(), "demo work:t"],
-        &generate(app.schema(), Shell::Bash),
-    );
-    assert_eq!(output, "demo work:tree/\n");
-
+    let complete = |line: &str, setup: &str| {
+        let script = format!("{setup}\n{}", generate(app.schema(), Shell::Bash));
+        run_in(
+            dir.path(),
+            "python3",
+            &[checker.to_str().unwrap(), line],
+            &script,
+        )
+    };
+    assert_eq!(complete("demo work:t", ""), "demo work:tree/\n");
     std::fs::create_dir(dir.path().join("Reports")).unwrap();
-    let script = format!(
-        "shopt -s nocaseglob\n{}",
-        generate(app.schema(), Shell::Bash)
+    let options = "shopt -s nocaseglob nocasematch";
+    assert_eq!(complete("demo rep", options), "demo Reports/\n");
+
+    std::fs::create_dir(dir.path().join("Report:txt")).unwrap();
+    assert_eq!(complete("demo Report:T", options), "demo Report:txt/\n");
+    // Readline cannot correct the part before the colon. Only insert the
+    // suffix if the resulting path actually resolves on this filesystem.
+    let expected = if dir.path().join("report:txt").is_dir() {
+        "demo report:txt/\n"
+    } else {
+        "demo report:t\n"
+    };
+    assert_eq!(complete("demo report:t", options), expected);
+}
+
+#[cfg(all(feature = "shell-tests", unix))]
+#[test]
+fn bash_readline_completes_parent_directories() {
+    let dir = workspace();
+    std::fs::create_dir(dir.path().join("nested")).unwrap();
+    let app = cli("demo").default(
+        command("run")
+            .arg(fujo::arg::path("dir").path_checks(fujo::schema::PathChecks::directory())),
     );
-    let output = run_in(
-        dir.path(),
-        "python3",
-        &[checker.to_str().unwrap(), "demo rep"],
-        &script,
-    );
-    assert_eq!(output, "demo Reports/\n");
+    let script = generate(app.schema(), Shell::Bash);
+    let checker = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/check-completion-bash.py");
+    for line in ["demo ..", "demo nested/.."] {
+        let output = run_in(
+            dir.path(),
+            "python3",
+            &[checker.to_str().unwrap(), line],
+            &script,
+        );
+        assert_eq!(output, format!("{line}/\n"));
+    }
 }
 
 #[cfg(feature = "shell-tests")]
@@ -1198,7 +1225,9 @@ fn bash_32_completes_paths_with_spaces() {
         r#"
 mkdir $'my\nfolder'
 COMP_WORDS=(demo --dir my); COMP_CWORD=2; _demo_complete
-[[ ${#COMPREPLY[@]} == 1 && ${COMPREPLY[0]} == $'my\nfolder' ]]
+[[ ${#COMPREPLY[@]} == 1 && ${COMPREPLY[0]} == $'my\nfolder' ]] || exit 1
+COMP_WORDS=(demo --dir ..); COMP_CWORD=2; _demo_complete
+[[ ${#COMPREPLY[@]} == 1 && ${COMPREPLY[0]} == .. ]]
 "#,
     );
     assert_eq!(

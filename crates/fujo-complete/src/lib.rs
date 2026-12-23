@@ -743,11 +743,23 @@ const BASH_FINISH: &str = r#"_finish() {
       fi
       [[ -n $home ]] && search="$home/${search#*/}"
     fi
+    local fixed='' typed
+    if [[ $discard == "$prefix"?* ]]; then
+      fixed="${discard#"$prefix"}"
+      [[ -n $home ]] && fixed="$home/${fixed#*/}"
+    fi
     while IFS= read -r -d '' token; do
       [[ -n $token ]] || continue
       [[ $files != -d || -d $token ]] || continue
+      # Readline cannot replace the text before a word break. A case
+      # difference there is safe only if the typed path names the same entry.
+      if [ "${token:0:${#fixed}}" != "$fixed" ]; then
+        typed="$fixed${token:${#fixed}}"
+        [[ $typed -ef $token ]] || continue
+        token=$typed
+      fi
       # After a break inside the path, Readline can only stat the suffix.
-      if [[ $discard == "$prefix"?* && -d $token ]]; then
+      if [[ -n $fixed && -d $token ]]; then
         token+='/'
         compopt -o nospace 2>/dev/null || :
       fi
@@ -759,6 +771,8 @@ const BASH_FINISH: &str = r#"_finish() {
       set +f
       unset GLOBIGNORE
       shopt -u failglob
+      # Bash 5.2+ otherwise omits . and .. even for an explicit dot prefix.
+      shopt -u globskipdots 2>/dev/null || :
       shopt -s dotglob nullglob
       printf '%s\0' "$search"*
     )
