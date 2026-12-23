@@ -712,24 +712,35 @@ const BASH_FINISH: &str = r#"_finish() {
   done
   if [[ -n $files ]]; then
     compopt -o filenames 2>/dev/null || :
-    local search="$value_cur" restore_failglob=0 restore_dotglob=0
-    [[ $search == '~/'* ]] && search="$HOME/${search#*/}"
-    if shopt -q failglob; then shopt -u failglob; restore_failglob=1; fi
-    if ! shopt -q dotglob; then shopt -s dotglob; restore_dotglob=1; fi
-    for token in "$search"*; do
-      [[ -e $token || -L $token ]] || continue
+    local search="$value_cur" tilde='' home=''
+    if [[ $search == '~'*/* ]]; then
+      tilde="${search%%/*}"
+      # Only pass a literal account name to the shell's word-list expansion.
+      if [[ $tilde == '~' ]]; then
+        home=$HOME
+      elif [[ ${tilde#?} != *[!a-zA-Z0-9_.-]* ]]; then
+        home=$(compgen -W "$tilde")
+      fi
+      [[ -n $home ]] && search="$home/${search#*/}"
+    fi
+    while IFS= read -r -d '' token; do
+      [[ -n $token ]] || continue
       [[ $files != -d || -d $token ]] || continue
       # After a break inside the path, Readline can only stat the suffix.
       if [[ $discard == "$prefix"?* && -d $token ]]; then
         token+='/'
         compopt -o nospace 2>/dev/null || :
       fi
-      # With nocaseglob the match may have different casing from the prefix.
-      [[ $value_cur == '~/'* ]] && token="~/${token#"$HOME/"}"
+      # Preserve the match's actual case even when nocaseglob is enabled.
+      [[ -n $home ]] && token="$tilde/${token#"$home/"}"
       COMPREPLY+=("$prefix$token")
-    done
-    if (( restore_dotglob )); then shopt -u dotglob; fi
-    if (( restore_failglob )); then shopt -s failglob; fi
+    done < <(
+      # Isolate glob options from the interactive shell.
+      set +f
+      shopt -u failglob
+      shopt -s dotglob nullglob
+      printf '%s\0' "$search"*
+    )
   fi
   if [[ -n $discard ]]; then
     for i in "${!COMPREPLY[@]}"; do COMPREPLY[i]="${COMPREPLY[i]#"$discard"}"; done

@@ -303,7 +303,17 @@ shopt -s dotglob nocaseglob
 touch Report.txt
 check Report.txt --paths rep
 check '~/Report.txt' --paths '~/rep'
-shopt -q dotglob && shopt -q nocaseglob && shopt -q failglob
+shopt -q dotglob && shopt -q nocaseglob && shopt -q failglob || exit 1
+set -f
+check Report.txt --paths Rep
+[[ $- == *f* ]] || exit 1
+# Reach the fixture through a named home without relying on its contents.
+user=$(id -un)
+base="~$user"
+home=$(compgen -W "$base")
+[[ $home == /* ]] || exit 1
+while [[ -n $home ]]; do base+=/..; home="${home%/*}"; done
+check "$base$PWD/Report.txt" --paths "$base$PWD/Rep"
 "#,
     );
     run_in(dir.path(), "bash", &["--noprofile", "--norc"], &script);
@@ -2391,7 +2401,7 @@ fn conflict_positionals_app() -> fujo::Cli {
             .flag(detach)
             .flag(flag::boolean("force"))
             .arg(arg::enumeration("kind", ["alpha", "beta"]))
-            .arg(arg::path("file"))
+            .arg(arg::path("file").complete(|_| Err(fujo::CliError::new("FAILED", "Unavailable"))))
             .arg(
                 arg::string("remote")
                     .suggestions(["origin", "upstream"])

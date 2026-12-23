@@ -286,8 +286,24 @@ impl Cli {
             entry.copied()
         };
         let clean = |value: &str| !value.is_empty() && !value.chars().any(char::is_control);
-        let Some((input, completer)) = target.and_then(|input| Some((input, input.completer()?)))
-        else {
+        let values = target.and_then(|input| {
+            let completer = input.completer()?;
+            let request = CompletionRequest {
+                prefix,
+                command_path: &route,
+                input: &input.name,
+                argv: before,
+                env,
+            };
+            // Empty answers are final. On failure, offer any command names
+            // or follow the normal fallback path, including blocked flags.
+            match completer(&request) {
+                Ok(values) => Some(values),
+                Err(_) if commands.is_empty() => None,
+                Err(_) => Some(vec![]),
+            }
+        });
+        let Some(values) = values else {
             let rules = blocked(&position);
             if mode != Mode::All
                 || position.after_separator
@@ -356,20 +372,6 @@ impl Cli {
                 clean(candidate) && candidate.starts_with(cursor) && seen.insert(candidate.clone())
             });
             return Reply::of(candidates);
-        };
-        let request = CompletionRequest {
-            prefix,
-            command_path: &route,
-            input: &input.name,
-            argv: before,
-            env,
-        };
-        // An empty answer is final. A failed provider leaves the shell's
-        // static fallback available, unless we can still offer commands.
-        let values = match completer(&request) {
-            Ok(values) => values,
-            Err(_) if commands.is_empty() => return Reply::fallback(),
-            Err(_) => vec![],
         };
         // A flag that does not own dash-prefixed words never sees one the
         // run reads itself, so such a word is not a value to offer.
