@@ -421,13 +421,13 @@ fn nodes(program: &ProgramSchema) -> Vec<Node> {
             } else {
                 format!("{parent} {}", command.name)
             };
-            let effective = fujo_core::command::with_flags(command.clone(), inherited);
-            let propagated = effective.inherited_flags();
+            let flags = command.effective_flags(inherited);
+            let propagated = fujo_core::command::propagated_flags(&flags);
             nodes.push(Node {
-                guarded: effective.has_exclusions(),
+                guarded: command.has_exclusions(),
                 path: path.clone(),
-                flags: typed(effective.flags),
-                args: typed(effective.args),
+                flags: typed(flags),
+                args: typed(command.args.clone()),
                 children: children(&command.commands),
             });
             walk(&command.commands, &path, &propagated, nodes);
