@@ -237,7 +237,7 @@ mod completion {
         );
         assert!(
             bash.contains(
-                "    'db:--config')\n      compopt -o filenames 2>/dev/null\n      COMPREPLY=(); while IFS= read -r token"
+                "    'db:--config')\n      COMPREPLY=(); files=-f\n      _demo_complete_finish"
             ),
             "{bash}"
         );

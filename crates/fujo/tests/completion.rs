@@ -232,6 +232,61 @@ fn powershell_supports_inline_enum_values() {
     );
     assert_eq!(run_powershell(&probe).trim(), "--region=eu");
 }
+#[cfg(all(feature = "shell-tests", unix))]
+#[test]
+fn bash_readline_replaces_only_the_suffix_of_a_directory() {
+    use fujo::schema::PathChecks;
+    let app = cli("demo")
+        .default(command("run").arg(fujo::arg::path("dir").path_checks(PathChecks::directory())));
+    let dir = workspace();
+    std::fs::create_dir(dir.path().join("work:tree")).unwrap();
+    let checker = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/check-completion-bash.py");
+    let output = run_in(
+        dir.path(),
+        "python3",
+        &[checker.to_str().unwrap(), "demo work:t"],
+        &generate(app.schema(), Shell::Bash),
+    );
+    assert_eq!(output, "demo work:tree/\n");
+}
+
+#[cfg(feature = "shell-tests")]
+#[test]
+fn bash_keeps_newlines_inside_path_candidates() {
+    use fujo::schema::PathChecks;
+    let app = cli("demo").default(
+        command("run")
+            .flag(flag::path("dir").path_checks(PathChecks::directory()))
+            .flag(flag::array("paths", fujo::value::path()).separator(fujo::delimiter!(",")))
+            .arg(fujo::arg::path("dirarg").path_checks(PathChecks::directory())),
+    );
+    let dir = workspace();
+    std::fs::create_dir(dir.path().join("broken\nname")).unwrap();
+    let mut script = generate(app.schema(), Shell::Bash);
+    script.push_str(
+        r#"
+check() {
+  local expected=$1
+  shift
+  COMP_WORDS=(demo "$@"); COMP_CWORD=$#
+  _demo_complete
+  [[ ${#COMPREPLY[@]} == 1 && ${COMPREPLY[0]} == "$expected" ]] || exit 1
+}
+check $'broken\nname' bro
+check $'broken\nname' --dir bro
+check $'first,broken\nname' --paths first,bro
+HOME=$PWD
+check $'~/broken\nname' --dir '~/bro'
+shopt -s failglob
+COMP_WORDS=(demo absent); COMP_CWORD=1
+_demo_complete
+shopt -q failglob && [[ ${#COMPREPLY[@]} == 0 ]]
+"#,
+    );
+    run_in(dir.path(), "bash", &["--noprofile", "--norc"], &script);
+}
+
 #[test]
 #[cfg(feature = "shell-tests")]
 fn bash_completes_files_only_for_path_values_and_positionals() {
@@ -1081,11 +1136,19 @@ fn bash_32_completes_paths_with_spaces() {
     let app = cli("demo").default(
         command("run")
             .flag(flag::path("rcfile"))
+            .flag(flag::path("dir").path_checks(fujo::schema::PathChecks::directory()))
             .arg(fujo::arg::path("files").variadic()),
     );
     let script = generate(app.schema(), Shell::Bash);
-    let probe = format!(
+    let mut probe = format!(
         "{script}\ntouch 'my file.txt'\nCOMP_WORDBREAKS=' '\nCOMP_WORDS=(demo my); COMP_CWORD=1; _demo_complete; printf '%s\\n' \"${{COMPREPLY[@]}}\"\nCOMP_WORDS=(demo --rcfile my); COMP_CWORD=2; _demo_complete; printf '%s\\n' \"${{COMPREPLY[@]}}\"\nCOMP_WORDS=(demo --rcfile=my); COMP_CWORD=1; _demo_complete; printf '%s\\n' \"${{COMPREPLY[@]}}\"\n"
+    );
+    probe.push_str(
+        r#"
+mkdir $'my\nfolder'
+COMP_WORDS=(demo --dir my); COMP_CWORD=2; _demo_complete
+[[ ${#COMPREPLY[@]} == 1 && ${COMPREPLY[0]} == $'my\nfolder' ]]
+"#,
     );
     assert_eq!(
         run(
@@ -2546,6 +2609,100 @@ fn a_parsed_flag_that_stands_for_false_still_rules_a_flag_out() {
     );
 }
 
+#[cfg(all(feature = "shell-tests", unix))]
+#[test]
+fn zsh_directory_listings_exclude_ambiguous_file_matches() {
+    use fujo::schema::PathChecks;
+    let app = cli("demo").default(
+        command("run")
+            .flag(flag::path("any"))
+            .arg(fujo::arg::path("dir").path_checks(PathChecks::directory())),
+    );
+    let dir = workspace();
+    for file in ["only-a", "only-b"] {
+        std::fs::write(dir.path().join(file), "").unwrap();
+    }
+    let checker = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/check-completion-zsh.py");
+    let cases: &[&[&str]] = &[&["demo", "--any", "only-"], &["demo", "only-"]];
+    let input = serde_json::to_string(&(generate(app.schema(), Shell::Zsh), cases, true)).unwrap();
+    let output = run_in(dir.path(), "python3", &[checker.to_str().unwrap()], &input);
+    let [all, directories]: [String; 2] = serde_json::from_str(&output).unwrap();
+    for file in ["only-a", "only-b"] {
+        assert!(all.contains(file), "{all:?}");
+        assert!(!directories.contains(file), "{directories:?}");
+    }
+}
+
+#[cfg(all(feature = "shell-tests", windows))]
+#[test]
+fn powershell_directory_completion_excludes_registry_keys() {
+    let app = cli("demo").default(
+        command("run").flag(flag::path("dir").path_checks(fujo::schema::PathChecks::directory())),
+    );
+    let mut script = generate(app.schema(), Shell::PowerShell);
+    script.push_str(r#"
+$prefix = 'HKLM:\SOFT'
+$raw = [System.Management.Automation.CompletionCompleters]::CompleteFilename($prefix)
+if (-not ($raw | Where-Object { $_.ResultType -eq 'ProviderContainer' -and $_.ListItemText -eq 'SOFTWARE' })) {
+  throw 'Expected a registry container in native results'
+}
+$line = "demo --dir $prefix"
+$results = [System.Management.Automation.CommandCompletion]::CompleteInput($line,$line.Length,$null).CompletionMatches
+if ($results | Where-Object ResultType -eq 'ProviderContainer') { throw 'Unexpected registry completion' }
+"#);
+    run_powershell(&script);
+}
+
+#[cfg(all(feature = "shell-tests", unix))]
+#[test]
+fn directory_providers_distinguish_answers_from_fallback() {
+    use fujo::schema::PathChecks;
+    let directory = |name| flag::path(name).path_checks(PathChecks::directory());
+    let app = cli("demo").default(
+        command("run")
+            .flag(directory("suggest").complete(fixed(&["item-suggested"])))
+            .flag(directory("empty").complete(fixed(&[])))
+            .flag(directory("decline"))
+            .flag(
+                directory("error").complete(|_| Err(fujo::CliError::new("FAILED", "Unavailable"))),
+            ),
+    );
+    let cases: &[&[&str]] = &[
+        &["demo", "--suggest", "ite"],
+        &["demo", "--empty", "ite"],
+        &["demo", "--decline", "ite"],
+        &["demo", "--error", "ite"],
+    ];
+    assert_eq!(
+        ask(&app, &[], &cases[0][1..]),
+        (0, list(&["item-suggested"]))
+    );
+    assert_eq!(ask(&app, &[], &cases[1][1..]), (0, vec![]));
+    for case in &cases[2..] {
+        assert_eq!(ask(&app, &[], &case[1..]), (1, vec![]));
+    }
+    let dir = workspace();
+    std::fs::create_dir(dir.path().join("itemdir")).unwrap();
+    std::fs::write(dir.path().join("item.txt"), "").unwrap();
+    install(&app, dir.path(), cases);
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        let results = script_results_in(dir.path(), shell, cases, generate(app.schema(), shell));
+        assert_eq!(results[0], ["item-suggested"], "{shell:?}");
+        assert!(
+            results[1].is_empty() || (shell == Shell::PowerShell && results[1] == ["ite"]),
+            "{shell:?} {results:?}"
+        );
+        let expected = if matches!(shell, Shell::Zsh | Shell::Fish) {
+            "itemdir/"
+        } else {
+            "itemdir"
+        };
+        assert_eq!(results[2], [expected], "{shell:?}");
+        assert_eq!(results[3], [expected], "{shell:?}");
+    }
+}
+
 #[test]
 #[cfg(feature = "shell-tests")]
 fn path_checks_restrict_directories_and_keep_file_navigation() {
@@ -2595,6 +2752,7 @@ fn path_checks_restrict_directories_and_keep_file_navigation() {
             (&["demo", "--root=ite"], &inline),
             (&["demo", "-r", "ite"], directory),
             (&["demo", "--cache", "ite"], directory),
+            (&["demo", "--cache", "absent"], ""),
             (&["demo", "ite"], directory),
             (&["demo", "nested", "ite"], directory),
             (&["demo", "--dynamic", "ite"], directory),
@@ -2609,10 +2767,15 @@ fn path_checks_restrict_directories_and_keep_file_navigation() {
         let inputs = cases.iter().map(|&(words, _)| words).collect::<Vec<_>>();
         let results = script_results_in(dir.path(), shell, &inputs, generate(app.schema(), shell));
         assert_eq!(results.len(), cases.len(), "{shell:?}");
+        assert!(
+            !dir.path().join("absent").exists(),
+            "{shell:?} created a directory"
+        );
         for (&(words, want), actual) in cases.iter().zip(results) {
             if want.is_empty() {
                 assert!(
-                    actual.is_empty() || (shell == Shell::PowerShell && actual == ["inp"]),
+                    actual.is_empty()
+                        || (shell == Shell::PowerShell && actual == [*words.last().unwrap()]),
                     "{shell:?} {words:?}: {actual:?}"
                 );
             } else {

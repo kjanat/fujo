@@ -364,8 +364,13 @@ impl Cli {
             argv: before,
             env,
         };
-        // A failing callback still leaves the command names.
-        let values = completer(&request).unwrap_or_default();
+        // An empty answer is final. A failed provider leaves the shell's
+        // static fallback available, unless we can still offer commands.
+        let values = match completer(&request) {
+            Ok(values) => values,
+            Err(_) if commands.is_empty() => return Reply::fallback(),
+            Err(_) => vec![],
+        };
         // A flag that does not own dash-prefixed words never sees one the
         // run reads itself, so such a word is not a value to offer.
         let unowned = position
