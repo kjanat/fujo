@@ -2969,7 +2969,7 @@ fn long_aliases_and_pending_operands_in_every_shell() {
         .alias("target-list")
         .variadic();
     let app = cli("demo")
-        .builtins(fujo::Builtins::none())
+        .version("1.0")
         .flag(targets)
         .flag(flag::boolean("b").alias("boolean").separate_value())
         .flag(flag::boolean("verbose").alias("v"))
@@ -2988,6 +2988,9 @@ fn long_aliases_and_pending_operands_in_every_shell() {
         (&["demo", "--targets", "--verbose", "m"], "moon"),
         (&["demo", "--tar", "-v", "m"], "moon"),
         (&["demo", "--tar", "-unknown", "m"], "macos"),
+        (&["demo", "--tar", "--version=1", "m"], "macos"),
+        (&["demo", "--tar", "--version", "m"], "moon"),
+        (&["demo", "--tar", "--json=false", "m"], "moon"),
         (&["demo", "--tar", "--verbose", "build", "m"], "minimal"),
         (&["demo", "--tar=linux", "-v", "build", "m"], "minimal"),
         (&["demo", "--boolean", "true", "m"], "moon"),

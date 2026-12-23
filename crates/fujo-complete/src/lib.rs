@@ -178,6 +178,7 @@ impl Node {
                 arity,
                 values: (arity != ValueArity::None).then(|| Values::of(flag)),
                 allow_hyphen: flag.allow_hyphen_values,
+                bare_only: false,
                 variadic: long && !negated && flag.variadic && flag.expects_value(),
                 separate_boolean: long && !negated && flag.separate_value,
                 negated: *negated,
@@ -197,6 +198,7 @@ impl Node {
                     },
                     values: global.value.map(Values::global),
                     allow_hyphen: false,
+                    bare_only: !global.accepts_inline_value(),
                     variadic: false,
                     separate_boolean: false,
                     negated: false,
@@ -288,6 +290,7 @@ struct FlagForm {
     arity: ValueArity,
     values: Option<Values>,
     allow_hyphen: bool,
+    bare_only: bool,
     variadic: bool,
     separate_boolean: bool,
     negated: bool,
@@ -374,21 +377,29 @@ impl CompletionNode {
     }
 }
 // The first variadic operand may start with a dash if it is not a known
-// option. Later operands stop at any flag. Keep the two lookup sets in
-// sync with the forms used for routing, including hidden aliases.
-fn operand_sets(nodes: &[CompletionNode]) -> (Vec<String>, Vec<String>) {
-    let mut known = vec![];
-    let mut hyphen = vec![];
+// option. Later operands stop at any flag. A built-in such as --version
+// is known on its own, but --version=1 can be the first operand.
+#[derive(Default)]
+struct OperandSets {
+    known: Vec<String>,
+    hyphen: Vec<String>,
+    bare: Vec<String>,
+}
+fn operand_sets(nodes: &[CompletionNode]) -> OperandSets {
+    let mut sets = OperandSets::default();
     for node in nodes {
         for form in &node.forms {
             let key = node.keyed(&form.spelling);
             if form.allow_hyphen {
-                hyphen.push(key.clone());
+                sets.hyphen.push(key.clone());
             }
-            known.push(key);
+            if form.bare_only && form.spelling.starts_with("--") {
+                sets.bare.push(key.clone());
+            }
+            sets.known.push(key);
         }
     }
-    (known, hyphen)
+    sets
 }
 type Lookup<'a> = std::collections::BTreeMap<String, (&'a InputSchema, bool)>;
 
@@ -774,7 +785,11 @@ fn posix(
             script.insert_str(0, &bash_unquote(function));
         }
     }
-    let (known, hyphen) = operand_sets(nodes);
+    let OperandSets {
+        known,
+        hyphen,
+        bare,
+    } = operand_sets(nodes);
     let patterns = |items: &[String]| {
         if items.is_empty() {
             "''".into()
@@ -794,11 +809,13 @@ fn posix(
         case "$owner" in {}) continue ;; esac
         if [[ -n $many ]]; then
           if [[ $token == --* ]]; then key="${{token%%=*}}"; else key="${{token:0:2}}"; fi
+          if [[ $token == --*=* ]]; then case "$path:$key" in {}) continue ;; esac; fi
           case "$path:$key" in {}) ;; *) continue ;; esac
         fi
       fi
     fi"#,
         patterns(&hyphen),
+        patterns(&bare),
         patterns(&known)
     );
     script.push_str("    (( literal )) && { pos=$((pos+1)); continue; }\n    [[ $token == -- ]] && { literal=1; many=''; continue; }\n    if (( truth )); then truth=0; case \"$token\" in true|false|1|0) continue ;; esac; fi\n    if [[ -n $many ]]; then [[ $token == -?* ]] || continue; many=''; fi\n" );
@@ -1062,7 +1079,11 @@ fn fish_dynamic_action(fixed: &Values, function: &str) -> String {
 }
 
 fn fish(program: &ProgramSchema, nodes: &[CompletionNode], function: &str) -> String {
-    let (known, hyphen) = operand_sets(nodes);
+    let OperandSets {
+        known,
+        hyphen,
+        bare,
+    } = operand_sets(nodes);
     let fish_keys = |keys: &[String]| {
         keys.iter()
             .map(|key| fish_quote(key))
@@ -1070,7 +1091,8 @@ fn fish(program: &ProgramSchema, nodes: &[CompletionNode], function: &str) -> St
             .join(" ")
     };
     let mut script = format!(
-        "function {function}_state\n  set -l tokens (commandline -opc)\n  set -e tokens[1]\n  set -l path ''\n  set -l skip 0\n  set -l pending ''\n  set -l pos 0\n  set -l literal 0\n  set -l many ''\n  set -l truth 0\n  for token in $tokens\n    if test $skip -eq 1\n      set skip 0\n      set -l owner \"$path:$pending\"\n      set pending ''\n      if test \"$token\" != --\n        string match -qr -- '^-.+' \"$token\"; or continue\n        contains -- \"$owner\" {hyphen}; and continue\n        if test -n \"$many\"\n          set -l key (string sub -l 2 -- \"$token\")\n          if test \"$key\" = --\n            set key (string replace -r '=.*$' '' -- \"$token\")\n          end\n          contains -- \"$path:$key\" {known}; or continue\n        end\n      end\n    end\n    if test $literal -eq 1\n      set pos (math $pos + 1)\n      continue\n    end\n    if test \"$token\" = --\n      set literal 1\n      set many ''\n      continue\n    end\n    if test $truth -eq 1\n      set truth 0\n      if contains -- \"$token\" true false 1 0\n        continue\n      end\n    end\n    if test -n \"$many\"\n      if not string match -qr -- '^-.+' \"$token\"\n        continue\n      end\n      set many ''\n    end\n    set -l short ({function}_short \"$path\" \"$token\")\n    if test (count $short) -eq 4\n      if test -z \"$short[2]\"; and test \"$short[4]\" = 1\n        set skip 1\n        set pending \"$short[1]\"\n      end\n      continue\n    end\n    switch \"$path:$token\"\n",
+        "function {function}_state\n  set -l tokens (commandline -opc)\n  set -e tokens[1]\n  set -l path ''\n  set -l skip 0\n  set -l pending ''\n  set -l pos 0\n  set -l literal 0\n  set -l many ''\n  set -l truth 0\n  for token in $tokens\n    if test $skip -eq 1\n      set skip 0\n      set -l owner \"$path:$pending\"\n      set pending ''\n      if test \"$token\" != --\n        string match -qr -- '^-.+' \"$token\"; or continue\n        contains -- \"$owner\" {hyphen}; and continue\n        if test -n \"$many\"\n          set -l key (string sub -l 2 -- \"$token\")\n          if test \"$key\" = --\n            set key (string replace -r '=.*$' '' -- \"$token\")\n          end\n          if string match -q -- '--*=*' \"$token\"; and contains -- \"$path:$key\" {bare}\n            continue\n          end\n          contains -- \"$path:$key\" {known}; or continue\n        end\n      end\n    end\n    if test $literal -eq 1\n      set pos (math $pos + 1)\n      continue\n    end\n    if test \"$token\" = --\n      set literal 1\n      set many ''\n      continue\n    end\n    if test $truth -eq 1\n      set truth 0\n      if contains -- \"$token\" true false 1 0\n        continue\n      end\n    end\n    if test -n \"$many\"\n      if not string match -qr -- '^-.+' \"$token\"\n        continue\n      end\n      set many ''\n    end\n    set -l short ({function}_short \"$path\" \"$token\")\n    if test (count $short) -eq 4\n      if test -z \"$short[2]\"; and test \"$short[4]\" = 1\n        set skip 1\n        set pending \"$short[1]\"\n      end\n      continue\n    end\n    switch \"$path:$token\"\n",
+        bare = fish_keys(&bare),
         known = fish_keys(&known),
         hyphen = fish_keys(&hyphen)
     );
@@ -1405,7 +1427,11 @@ fn ps_values(values: &Values) -> String {
 }
 
 fn powershell(program: &ProgramSchema, nodes: &[CompletionNode]) -> String {
-    let (known, hyphen) = operand_sets(nodes);
+    let OperandSets {
+        known,
+        hyphen,
+        bare,
+    } = operand_sets(nodes);
     // Probe empty-result support through options, without registering a command.
     let mut script = format!(
         r#"& {{
@@ -1447,6 +1473,7 @@ fn powershell(program: &ProgramSchema, nodes: &[CompletionNode]) -> String {
         if ($token -notlike '-?*' -or $owner -cin @({hyphen})) {{ continue }}
         if ($many) {{
           $key = if ($token.StartsWith('--')) {{ $token.Split('=')[0] }} else {{ $token.Substring(0, 2) }}
+          if ($token -like '--*=*' -and "${{path}}:$key" -cin @({bare})) {{ continue }}
           if ("${{path}}:$key" -cnotin @({known})) {{ continue }}
         }}
       }}
@@ -1463,6 +1490,7 @@ fn powershell(program: &ProgramSchema, nodes: &[CompletionNode]) -> String {
     switch -CaseSensitive ("${{path}}:$token") {{
 "#,
         ps_quote(&program.name),
+        bare = ps_words(&bare),
         known = ps_words(&known),
         hyphen = ps_words(&hyphen),
         short = ps_short(nodes)

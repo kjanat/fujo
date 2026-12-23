@@ -344,11 +344,7 @@ fn known_spelling(
         lookup.contains_key(&name)
             || globals.iter().any(|flag| {
                 flag.long.trim_start_matches('-') == name
-                    && (inline.is_none()
-                        || matches!(
-                            flag.long,
-                            "--help" | "--json" | "--quiet" | "--config" | "--completions"
-                        ))
+                    && (inline.is_none() || flag.accepts_inline_value())
             })
     } else {
         valid_prefix(token)
