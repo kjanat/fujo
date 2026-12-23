@@ -712,9 +712,10 @@ const BASH_FINISH: &str = r#"_finish() {
   done
   if [[ -n $files ]]; then
     compopt -o filenames 2>/dev/null || :
-    local search="$value_cur" restore=0
+    local search="$value_cur" restore_failglob=0 restore_dotglob=0
     [[ $search == '~/'* ]] && search="$HOME/${search#*/}"
-    if shopt -q failglob; then shopt -u failglob; restore=1; fi
+    if shopt -q failglob; then shopt -u failglob; restore_failglob=1; fi
+    if ! shopt -q dotglob; then shopt -s dotglob; restore_dotglob=1; fi
     for token in "$search"*; do
       [[ -e $token || -L $token ]] || continue
       [[ $files != -d || -d $token ]] || continue
@@ -723,9 +724,12 @@ const BASH_FINISH: &str = r#"_finish() {
         token+='/'
         compopt -o nospace 2>/dev/null || :
       fi
-      COMPREPLY+=("$prefix$value_cur${token#"$search"}")
+      # With nocaseglob the match may have different casing from the prefix.
+      [[ $value_cur == '~/'* ]] && token="~/${token#"$HOME/"}"
+      COMPREPLY+=("$prefix$token")
     done
-    if (( restore )); then shopt -s failglob; fi
+    if (( restore_dotglob )); then shopt -u dotglob; fi
+    if (( restore_failglob )); then shopt -s failglob; fi
   fi
   if [[ -n $discard ]]; then
     for i in "${!COMPREPLY[@]}"; do COMPREPLY[i]="${COMPREPLY[i]#"$discard"}"; done

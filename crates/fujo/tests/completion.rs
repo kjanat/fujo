@@ -249,11 +249,24 @@ fn bash_readline_replaces_only_the_suffix_of_a_directory() {
         &generate(app.schema(), Shell::Bash),
     );
     assert_eq!(output, "demo work:tree/\n");
+
+    std::fs::create_dir(dir.path().join("Reports")).unwrap();
+    let script = format!(
+        "shopt -s nocaseglob\n{}",
+        generate(app.schema(), Shell::Bash)
+    );
+    let output = run_in(
+        dir.path(),
+        "python3",
+        &[checker.to_str().unwrap(), "demo rep"],
+        &script,
+    );
+    assert_eq!(output, "demo Reports/\n");
 }
 
 #[cfg(feature = "shell-tests")]
 #[test]
-fn bash_keeps_newlines_inside_path_candidates() {
+fn bash_preserves_path_candidates_and_restores_glob_options() {
     use fujo::schema::PathChecks;
     let app = cli("demo").default(
         command("run")
@@ -281,7 +294,16 @@ check $'~/broken\nname' --dir '~/bro'
 shopt -s failglob
 COMP_WORDS=(demo absent); COMP_CWORD=1
 _demo_complete
-shopt -q failglob && [[ ${#COMPREPLY[@]} == 0 ]]
+shopt -q failglob && [[ ${#COMPREPLY[@]} == 0 ]] || exit 1
+mkdir -p config/.hidden
+shopt -u dotglob
+check config/.hidden --dir config/
+shopt -q dotglob && exit 1
+shopt -s dotglob nocaseglob
+touch Report.txt
+check Report.txt --paths rep
+check '~/Report.txt' --paths '~/rep'
+shopt -q dotglob && shopt -q nocaseglob && shopt -q failglob
 "#,
     );
     run_in(dir.path(), "bash", &["--noprofile", "--norc"], &script);
