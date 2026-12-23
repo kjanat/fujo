@@ -2958,3 +2958,99 @@ fn external_parser_abbreviations_keep_variadic_operand_semantics() {
         assert_eq!(actual[2], ["--tar=macos"], "{shell:?}");
     }
 }
+
+#[test]
+#[cfg(feature = "shell-tests")]
+fn long_aliases_and_pending_operands_in_every_shell() {
+    use fujo::completion::{CompletionOptions, generate_with_config};
+    use fujo::{arg, value};
+    let targets = flag::array("t", value::enumeration(["linux", "macos"]))
+        .alias("targets")
+        .alias("target-list")
+        .variadic();
+    let app = cli("demo")
+        .builtins(fujo::Builtins::none())
+        .flag(targets)
+        .flag(flag::boolean("b").alias("boolean").separate_value())
+        .flag(flag::boolean("verbose").alias("v"))
+        .default(
+            command("demo")
+                .arg(arg::enumeration("name", ["moon"]))
+                .arg(arg::enumeration("extra", ["mars"])),
+        )
+        .command(command("build").arg(arg::enumeration("profile", ["minimal"])));
+    let cases: &[(&[&str], &str)] = &[
+        (&["demo", "-t", "linux", "m"], "moon"),
+        (&["demo", "--targets", "linux", "m"], "macos"),
+        (&["demo", "--tar", "linux", "m"], "macos"),
+        (&["demo", "--tar=linux", "m"], "macos"),
+        (&["demo", "--tar", "--", "m"], "moon"),
+        (&["demo", "--targets", "--verbose", "m"], "moon"),
+        (&["demo", "--tar", "-v", "m"], "moon"),
+        (&["demo", "--tar", "-unknown", "m"], "macos"),
+        (&["demo", "--tar", "--verbose", "build", "m"], "minimal"),
+        (&["demo", "--tar=linux", "-v", "build", "m"], "minimal"),
+        (&["demo", "--boolean", "true", "m"], "moon"),
+        (&["demo", "--boo", "true", "m"], "moon"),
+    ];
+    let words = cases.iter().map(|(words, _)| *words).collect::<Vec<_>>();
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+        let script = generate_with_config(
+            app.schema(),
+            shell,
+            CompletionOptions {
+                abbreviate_long_options: true,
+                ..Default::default()
+            },
+        );
+        let actual = completion_script_results(shell, &words, script);
+        assert_eq!(actual.len(), cases.len());
+        for ((words, expected), values) in cases.iter().zip(actual) {
+            assert_eq!(values, [*expected], "{shell:?} {words:?}");
+        }
+    }
+}
+
+#[test]
+#[cfg(all(feature = "shell-tests", unix))]
+fn fish_retries_constraints_on_the_same_command_line() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = workspace();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let provider = bin.join("repo");
+    std::fs::write(
+        &provider,
+        r#"#!/bin/sh
+[ "$2" = --blocked-flags ] || exit 1
+echo query >>queries
+test -f available || exit 1
+echo detach
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut script = generate(repo::app().schema(), Shell::Fish);
+    script.push_str(
+        r#"
+for attempt in 1 2 3
+  complete -C 'repo switch --create --' | string match -q -- '--detach*'
+  echo $status
+  if test $attempt = 1
+    touch available
+  else
+    rm -f available
+  end
+end
+"#,
+    );
+    let output = run_in(dir.path(), "fish", &["--no-config"], &script);
+    assert_eq!(output.trim(), "0\n1\n0");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("queries"))
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
+}
