@@ -727,7 +727,7 @@ fn posix_values(values: &Values, bash: bool, function: &str) -> String {
 fn bash_finish(function: &str) -> String {
     let mut script = format!(
         r#"{function}_finish() {{
-  local discard='' unquoted i token
+  local discard='' unquoted open_quote i token
   if [[ -z $files ]]; then
     {function}_unquote "$cur" ''
   else
@@ -765,10 +765,10 @@ fn bash_finish(function: &str) -> String {
         [[ $typed -ef $token ]] || continue
         token=$typed
       fi
-      # After a break inside the path, Readline can only stat the suffix.
-      if [[ -n $fixed && -d $token ]]; then
-        token+='/'
-        compopt -o nospace 2>/dev/null || :
+      # Readline cannot stat a partial path or a path with an attached
+      # option or collection prefix. Supply the slash in those cases.
+      if [[ -d $token && $discard != "$prefix" ]]; then
+        if compopt -o nospace 2>/dev/null || [[ -n $fixed ]]; then token+='/'; fi
       fi
       # Preserve the match's actual case even when nocaseglob is enabled.
       [[ -n $home ]] && token="$tilde/${token#"$home/"}"
@@ -781,6 +781,24 @@ fn bash_finish(function: &str) -> String {
       # Bash 5.2+ otherwise omits . and .. even for an explicit dot prefix.
       shopt -u globskipdots 2>/dev/null || :
       shopt -s dotglob nullglob
+      # Readline's matching options are independent of Bash's nocaseglob.
+      local settings leaf stem name
+      settings=$(bind -v 2>/dev/null)
+      if [[ $settings == *'set completion-ignore-case on'* ]]; then
+        shopt -s nocaseglob
+        leaf="${search##*/}"
+        if [[ $settings == *'set completion-map-case on'* && $leaf == *[-_]* ]]; then
+          # Glob the literal prefix, then compare the basename with - and _
+          # folded together. The original spelling goes back to Readline.
+          shopt -s nocasematch
+          stem="${search%"$leaf"}${leaf%%[-_]*}"
+          for token in "$stem"*; do
+            name="${token##*/}"
+            [[ ${name//-/_} == "${leaf//-/_}"* ]] && printf '%s\0' "$token"
+          done
+          exit 0
+        fi
+      fi
       printf '%s\0' "$search"*
     )
   fi
@@ -799,7 +817,37 @@ fn posix_dynamic(program: &ProgramSchema, function: &str, bash: bool) -> String 
     let name = quote(&program.name);
     if bash {
         format!(
-            "  local dynamic unquoted\n  local -a argv=()\n  for token in \"${{words[@]:1:cword-1}}\" \"$cur\"; do\n    {function}_unquote \"$token\"; argv+=(\"$unquoted\")\n  done\n  if dynamic=$(command {name} __complete -- \"${{argv[@]}}\" 2>/dev/null); then\n    COMPREPLY=()\n    while IFS= read -r token; do\n      [[ -n $token ]] || continue\n      [[ $token == *[!A-Za-z0-9_@%+=:,./-]* ]] && printf -v token %q \"$token\"\n      COMPREPLY+=(\"$token\")\n    done <<< \"$dynamic\"\n    {function}_finish; return\n  fi\n"
+            r#"  local dynamic unquoted open_quote discard=''
+  local -a argv=()
+  for token in "${{words[@]:1:cword-1}}"; do
+    {function}_unquote "$token"; argv+=("$unquoted")
+  done
+  {function}_unquote "$cur" ''
+  argv+=("$unquoted")
+  if dynamic=$(command {name} __complete -- "${{argv[@]}}" 2>/dev/null); then
+    local escaped_apostrophe="'\\''"
+    COMPREPLY=()
+    while IFS= read -r token; do
+      [[ -n $token ]] || continue
+      # Both the provider reply and Readline's fixed prefix are unquoted.
+      token="${{token#"$discard"}}"
+      case $open_quote in
+        "'") token="${{token//\'/$escaped_apostrophe}}" ;;
+        '"')
+          token="${{token//\\/\\\\}}"
+          token="${{token//\"/\\\"}}"
+          token="${{token//\$/\\\$}}"
+          token="${{token//\`/\\\`}}"
+          ;;
+        *) [[ $token == *[!A-Za-z0-9_@%+=:,./-]* ]] && printf -v token %q "$token" ;;
+      esac
+      # Readline mistakes an escaped quote at the end for the closing quote.
+      if [[ -n $open_quote && $token == *"$open_quote" ]]; then token+="$open_quote"; fi
+      COMPREPLY+=("$token")
+    done <<< "$dynamic"
+    return
+  fi
+"#
         )
     } else {
         // Zsh ties a local `path` to `PATH`, so this runs before the scan
@@ -830,7 +878,7 @@ fn bash_unquote(function: &str) -> String {
       if (( $# == 2 )) && [[ $COMP_WORDBREAKS == *"$char"* ]]; then discard="$2$out"; fi
     fi
   done
-  unquoted="$out"
+  unquoted="$out"; open_quote="$quote"
 }}
 "#
     )

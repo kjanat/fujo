@@ -270,12 +270,93 @@ fn bash_readline_replaces_only_the_suffix_of_a_directory() {
 
 #[cfg(all(feature = "shell-tests", unix))]
 #[test]
+fn bash_readline_strips_dynamic_prefixes_before_escaping_the_suffix() {
+    let dir = workspace();
+    let app = cli("demo").default(
+        command("run").arg(fujo::arg::string("target").complete(fixed(&[
+            "space dir:tree",
+            "other dir:two words",
+            r#"money $HOME "dir""#,
+            "apost'rophe",
+        ]))),
+    );
+    install(
+        &app,
+        dir.path(),
+        &[
+            &["demo", "space dir:t"],
+            &["demo", "other dir:t"],
+            &["demo", "money"],
+            &["demo", "apost"],
+        ],
+    );
+    let script = generate(app.schema(), Shell::Bash);
+    let checker = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/check-completion-bash.py");
+    for (line, expected) in [
+        (r"demo space\ dir:t", r"demo space\ dir:tree"),
+        (r"demo other\ dir:t", r"demo other\ dir:two\ words"),
+        (r#"demo "space dir:t"#, r#"demo "space dir:tree""#),
+        ("demo 'other dir:t", "demo 'other dir:two words'"),
+        (r#"demo "money"#, r#"demo "money \$HOME \"dir\"""#),
+        ("demo 'apost", r"demo 'apost'\''rophe'"),
+    ] {
+        let output = run_in(
+            dir.path(),
+            "python3",
+            &[checker.to_str().unwrap(), line],
+            &script,
+        );
+        assert_eq!(output.trim_end(), expected);
+    }
+}
+
+#[cfg(all(feature = "shell-tests", unix))]
+#[test]
+fn bash_readline_honors_filename_matching_settings() {
+    let dir = workspace();
+    for name in ["Report", "foo-bar", "other_name"] {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+    }
+    let app = cli("demo").default(
+        command("run")
+            .arg(fujo::arg::path("dir").path_checks(fujo::schema::PathChecks::directory())),
+    );
+    let checker = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/check-completion-bash.py");
+    let script = generate(app.schema(), Shell::Bash);
+    let complete = |line: &str, ignore: &str, map: &str| {
+        let script = format!(
+            "shopt -u nocaseglob nocasematch\nbind 'set completion-ignore-case {ignore}'\nbind 'set completion-map-case {map}'\n{script}"
+        );
+        run_in(
+            dir.path(),
+            "python3",
+            &[checker.to_str().unwrap(), line],
+            &script,
+        )
+    };
+    assert_eq!(complete("demo rep", "off", "off"), "demo rep\n");
+    assert_eq!(complete("demo rep", "on", "off"), "demo Report/\n");
+    assert_eq!(complete("demo foo_", "on", "off"), "demo foo_\n");
+    assert_eq!(complete("demo foo_", "off", "on"), "demo foo_\n");
+    assert_eq!(complete("demo foo_", "on", "on"), "demo foo-bar/\n");
+    assert_eq!(complete("demo OTH-N", "on", "on"), "demo OTH-N\n");
+    assert_eq!(complete("demo OTHER-N", "on", "on"), "demo other_name/\n");
+}
+
+#[cfg(all(feature = "shell-tests", unix))]
+#[test]
 fn bash_readline_completes_quoted_paths() {
     let dir = workspace();
     std::fs::create_dir(dir.path().join("space dir")).unwrap();
     let app = cli("demo").default(
         command("run")
-            .flag(flag::path("dir").path_checks(fujo::schema::PathChecks::directory()))
+            .flag(
+                flag::path("dir")
+                    .alias("d")
+                    .path_checks(fujo::schema::PathChecks::directory()),
+            )
             .arg(fujo::arg::path("file")),
     );
     let script = generate(app.schema(), Shell::Bash);
@@ -286,6 +367,7 @@ fn bash_readline_completes_quoted_paths() {
         (r#"demo "space d"#, "ir\"/"),
         ("demo 'space d", "ir'/"),
         (r"demo --dir=space\ d", "ir/"),
+        (r"demo -dspace\ d", "ir/"),
         (r#"demo --dir "space d"#, "ir\"/"),
         (r#"demo --dir="space d"#, "ir\"/"),
     ] {
@@ -1255,6 +1337,7 @@ fn bash_32_completes_paths_with_spaces() {
     let app = cli("demo").default(
         command("run")
             .flag(flag::path("rcfile"))
+            .flag(flag::string("target").complete(fixed(&["apost'rophe"])))
             .flag(flag::path("dir").path_checks(fujo::schema::PathChecks::directory()))
             .arg(fujo::arg::path("files").variadic()),
     );
@@ -1270,7 +1353,13 @@ mkdir $'my\nfolder'
 COMP_WORDS=(demo --dir my); COMP_CWORD=2; _demo_complete
 [[ ${#COMPREPLY[@]} == 1 && ${COMPREPLY[0]} == $'my\nfolder' ]] || exit 1
 COMP_WORDS=(demo --dir ..); COMP_CWORD=2; _demo_complete
-[[ ${#COMPREPLY[@]} == 1 && ${COMPREPLY[0]} == .. ]]
+[[ ${#COMPREPLY[@]} == 1 && ${COMPREPLY[0]} == .. ]] || exit 1
+# Bash 3.2 handles quoting in pattern replacements differently.
+printf '%s\n' '#!/bin/sh' 'echo "apost'\''rophe"' > demo
+chmod +x demo
+PATH="$PWD:$PATH"
+COMP_WORDS=(demo --target "'apost"); COMP_CWORD=2; _demo_complete
+[[ ${#COMPREPLY[@]} == 1 && ${COMPREPLY[0]} == "apost'\\''rophe" ]]
 "#,
     );
     assert_eq!(
