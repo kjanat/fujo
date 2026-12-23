@@ -715,10 +715,10 @@ const BASH_FINISH: &str = r#"_finish() {
     local search="$value_cur" tilde='' home=''
     if [[ $search == '~'*/* ]]; then
       tilde="${search%%/*}"
-      # Only pass a literal account name to the shell's word-list expansion.
+      # Only expand literal account names and directory references such as ~+.
       if [[ $tilde == '~' ]]; then
         home=$HOME
-      elif [[ ${tilde#?} != *[!a-zA-Z0-9_.-]* ]]; then
+      elif [[ ${tilde#?} != *[!a-zA-Z0-9_.+-]* ]]; then
         home=$(compgen -W "$tilde")
       fi
       [[ -n $home ]] && search="$home/${search#*/}"
@@ -737,6 +737,7 @@ const BASH_FINISH: &str = r#"_finish() {
     done < <(
       # Isolate glob options from the interactive shell.
       set +f
+      unset GLOBIGNORE
       shopt -u failglob
       shopt -s dotglob nullglob
       printf '%s\0' "$search"*

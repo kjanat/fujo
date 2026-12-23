@@ -302,6 +302,12 @@ shopt -q dotglob && exit 1
 shopt -s dotglob nocaseglob
 touch Report.txt
 check Report.txt --paths rep
+GLOBIGNORE=Report.txt
+check Report.txt --paths Rep
+[[ $GLOBIGNORE == Report.txt ]] || exit 1
+check '~+/Report.txt' --paths '~+/Rep'
+OLDPWD=$PWD
+check '~-/Report.txt' --paths '~-/Rep'
 check '~/Report.txt' --paths '~/rep'
 shopt -q dotglob && shopt -q nocaseglob && shopt -q failglob || exit 1
 set -f
