@@ -682,6 +682,19 @@ fn hidden_inputs_participate_in_completion_state_without_being_suggested() {
 #[test]
 #[cfg(feature = "shell-tests")]
 fn short_clusters_consume_attached_and_separate_operands() {
+    // The parser accepts the same lookup key in both -o and --o.
+    let app = review_app();
+    let parsed = fujo_core::parse::parse(
+        app.schema()
+            .commands
+            .iter()
+            .find(|c| c.name == "flags")
+            .unwrap(),
+        &list(&["--o", "input.txt", "fast", "foo"]),
+        Default::default(),
+    )
+    .unwrap();
+    assert!(parsed.flag("out").present);
     assert_review_completions(
         &[
             &["demo", "flags", "-vo", "input.txt", "f"],
@@ -710,7 +723,7 @@ fn short_clusters_consume_attached_and_separate_operands() {
             "fast",
             "fast",
             "fast",
-            "foo",
+            "fast",
             "foo",
         ],
     );
@@ -2992,6 +3005,7 @@ fn long_aliases_and_pending_operands_in_every_shell() {
         (&["demo", "--tar", "--version", "m"], "moon"),
         (&["demo", "--tar", "--json=false", "m"], "moon"),
         (&["demo", "--tar", "--verbose", "build", "m"], "minimal"),
+        (&["demo", "--t", "--v", "build", "m"], "minimal"),
         (&["demo", "--tar=linux", "-v", "build", "m"], "minimal"),
         (&["demo", "--boolean", "true", "m"], "moon"),
         (&["demo", "--boo", "true", "m"], "moon"),

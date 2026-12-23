@@ -170,20 +170,25 @@ impl Node {
                 flag.value_arity
             };
             let spelling = fujo_core::parse::spelling(name);
-            let long = spelling.starts_with("--");
-            forms.push(FlagForm {
-                spelling,
-                canonical: flag.name.clone(),
-                description: plain(&flag.description),
-                arity,
-                values: (arity != ValueArity::None).then(|| Values::of(flag)),
-                allow_hyphen: flag.allow_hyphen_values,
-                bare_only: false,
-                variadic: long && !negated && flag.variadic && flag.expects_value(),
-                separate_boolean: long && !negated && flag.separate_value,
-                negated: *negated,
-                global: false,
-            });
+            // The parser looks up --v by the same key as -v. Register
+            // both before resolving abbreviations, but advertise only -v.
+            let alternate = (!spelling.starts_with("--")).then(|| format!("--{name}"));
+            for spelling in std::iter::once(spelling).chain(alternate) {
+                let long = spelling.starts_with("--");
+                forms.push(FlagForm {
+                    spelling,
+                    canonical: flag.name.clone(),
+                    description: plain(&flag.description),
+                    arity,
+                    values: (arity != ValueArity::None).then(|| Values::of(flag)),
+                    allow_hyphen: flag.allow_hyphen_values,
+                    bare_only: false,
+                    variadic: long && !negated && flag.variadic && flag.expects_value(),
+                    separate_boolean: long && !negated && flag.separate_value,
+                    negated: *negated,
+                    global: false,
+                });
+            }
         }
         for global in globals {
             for spelling in std::iter::once(global.long).chain(global.short) {
