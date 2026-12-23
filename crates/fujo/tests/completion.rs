@@ -1540,6 +1540,55 @@ fn dynamic_results(shell: Shell, cases: &[&[&str]]) -> Vec<Vec<String>> {
 
 #[test]
 #[cfg(feature = "shell-tests")]
+fn fish_completes_dynamic_short_values() {
+    let app = cli("demo").completions().command(
+        command("run")
+            .flag(flag::boolean("verbose").alias("v"))
+            .flag(
+                flag::string("color")
+                    .alias("c")
+                    .suggestions(["never"])
+                    .complete(fixed(&["always", "auto"])),
+            ),
+    );
+    let cases: &[&[&str]] = &[
+        &["demo", "run", "-cal"],
+        &["demo", "run", "-c=al"],
+        &["demo", "run", "-vc=al"],
+        &["demo", "run", "-c="],
+        &["demo", "run", "-c", "al"],
+        &["demo", "run", "--color=al"],
+        &["demo", "run", "-c=ne"],
+    ];
+    // Missing callback falls back to static choices, a successful empty reply does not.
+    assert_eq!(
+        completion_results(&app, Shell::Fish, &[&["demo", "run", "-c=ne"]]),
+        [vec!["-c=never"]]
+    );
+    let dir = workspace();
+    install(&app, dir.path(), cases);
+    let results = script_results_in(
+        dir.path(),
+        Shell::Fish,
+        cases,
+        generate(app.schema(), Shell::Fish),
+    );
+    assert_eq!(
+        results,
+        [
+            vec!["-calways"],
+            vec!["-c=always"],
+            vec!["-vc=always"],
+            vec!["-c=always", "-c=auto"],
+            vec!["always"],
+            vec!["--color=always"],
+            vec![],
+        ]
+    );
+}
+
+#[test]
+#[cfg(feature = "shell-tests")]
 fn every_shell_completes_dynamic_and_suggested_values() {
     let cases: &[&[&str]] = &[
         &["repo", "switch", "ma"],

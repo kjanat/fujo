@@ -1236,7 +1236,31 @@ fn fish(
     if program.has_dynamic_completion() {
         let _ = write!(
             script,
-            "function {function}_dynamic\n  set -l words (commandline -opc)\n  set -e words[1]\n  set -l current (commandline -ct)\n  command {program_name} __complete --value-only -- $words \"$current\" 2>/dev/null\nend\nfunction {function}_allowed --argument-names flag\n  set -l words (commandline -opc)\n  set -e words[1]\n  set -l line (string join \\n -- $words)\n  if not set -q __{function}_line; or test \"$__{function}_line\" != \"$line\"\n    set -g __{function}_line \"$line\"\n    set -g __{function}_blocked (command {program_name} __complete --blocked-flags -- $words 2>/dev/null)\n  end\n  not contains -- \"$flag\" $__{function}_blocked\nend\n"
+            r#"function {function}_dynamic
+  set -l words (commandline -opc)
+  set -e words[1]
+  set -l current (commandline -ct)
+  set -l candidates (command {program_name} __complete --value-only -- $words "$current" 2>/dev/null)
+  or return $status
+  # Fish supplies the short flag letters but treats '=' as part of the operand.
+  set -l prefix ''
+  if string match -qr -- '^-[^-].*=' "$current"
+    set -l state ({function}_state)
+    set -l short ({function}_short "$state[3]" "$current")
+    if test "$state[2]" = 0; and string match -q -- '=*' "$short[2]"
+      set prefix '='
+    end
+  end
+  for candidate in $candidates
+    printf '%s%s\n' "$prefix" "$candidate"
+  end
+  return 0
+end
+"#
+        );
+        let _ = write!(
+            script,
+            "function {function}_allowed --argument-names flag\n  set -l words (commandline -opc)\n  set -e words[1]\n  set -l line (string join \\n -- $words)\n  if not set -q __{function}_line; or test \"$__{function}_line\" != \"$line\"\n    set -g __{function}_line \"$line\"\n    set -g __{function}_blocked (command {program_name} __complete --blocked-flags -- $words 2>/dev/null)\n  end\n  not contains -- \"$flag\" $__{function}_blocked\nend\n"
         );
     }
     script
