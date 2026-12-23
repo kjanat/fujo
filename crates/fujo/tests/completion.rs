@@ -270,6 +270,37 @@ fn bash_readline_replaces_only_the_suffix_of_a_directory() {
 
 #[cfg(all(feature = "shell-tests", unix))]
 #[test]
+fn bash_readline_completes_quoted_paths() {
+    let dir = workspace();
+    std::fs::create_dir(dir.path().join("space dir")).unwrap();
+    let app = cli("demo").default(
+        command("run")
+            .flag(flag::path("dir").path_checks(fujo::schema::PathChecks::directory()))
+            .arg(fujo::arg::path("file")),
+    );
+    let script = generate(app.schema(), Shell::Bash);
+    let checker = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/check-completion-bash.py");
+    for (line, ending) in [
+        (r"demo space\ d", "ir/"),
+        (r#"demo "space d"#, "ir\"/"),
+        ("demo 'space d", "ir'/"),
+        (r"demo --dir=space\ d", "ir/"),
+        (r#"demo --dir "space d"#, "ir\"/"),
+        (r#"demo --dir="space d"#, "ir\"/"),
+    ] {
+        let output = run_in(
+            dir.path(),
+            "python3",
+            &[checker.to_str().unwrap(), line],
+            &script,
+        );
+        assert_eq!(output, format!("{line}{ending}\n"), "{line}");
+    }
+}
+
+#[cfg(all(feature = "shell-tests", unix))]
+#[test]
 fn bash_readline_completes_parent_directories() {
     let dir = workspace();
     std::fs::create_dir(dir.path().join("nested")).unwrap();
@@ -311,11 +342,21 @@ check() {
   shift
   COMP_WORDS=(demo "$@"); COMP_CWORD=$#
   _demo_complete
-  [[ ${#COMPREPLY[@]} == 1 && ${COMPREPLY[0]} == "$expected" ]] || exit 1
+  [[ ${#COMPREPLY[@]} == 1 && ${COMPREPLY[0]} == "$expected" ]] || {
+    printf 'expected %q, got ' "$expected" >&2
+    declare -p COMPREPLY >&2
+    exit 1
+  }
 }
 check $'broken\nname' bro
 check $'broken\nname' --dir bro
 check $'first,broken\nname' --paths first,bro
+mkdir 'space dir' 'literal $HOME' 'test dir:2026'
+COMP_WORDBREAKS=' =:'
+check 'first,space dir' --paths 'first,space\ d'
+check 'literal $HOME' --dir '"literal $H'
+check '2026/' --dir 'test\ dir:2'
+check 'test dir:2026' --dir '"test dir:2'
 HOME=$PWD
 check $'~/broken\nname' --dir '~/bro'
 shopt -s failglob
@@ -1223,6 +1264,8 @@ fn bash_32_completes_paths_with_spaces() {
     );
     probe.push_str(
         r#"
+COMP_WORDS=(demo --rcfile 'my\ f'); COMP_CWORD=2; _demo_complete
+[[ ${#COMPREPLY[@]} == 1 && ${COMPREPLY[0]} == 'my file.txt' ]] || exit 1
 mkdir $'my\nfolder'
 COMP_WORDS=(demo --dir my); COMP_CWORD=2; _demo_complete
 [[ ${#COMPREPLY[@]} == 1 && ${COMPREPLY[0]} == $'my\nfolder' ]] || exit 1

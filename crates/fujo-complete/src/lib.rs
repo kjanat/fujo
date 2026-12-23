@@ -724,16 +724,23 @@ fn posix_values(values: &Values, bash: bool, function: &str) -> String {
 /// Readline replaces only the suffix after its last word-break character.
 /// A glob preserves each file name as one word, including embedded newlines
 /// on Bash 3.2, where compgen has no array output.
-const BASH_FINISH: &str = r#"_finish() {
-  local discard='' part='' rest="$cur" char i token
-  while [[ -n $rest ]]; do
-    char="${rest%"${rest#?}"}"; rest="${rest#?}"; part+="$char"
-    [[ $COMP_WORDBREAKS == *"$char"* ]] && discard="$part"
-  done
-  if [[ -n $files ]]; then
-    compopt -o filenames 2>/dev/null || :
-    local search="$value_cur" tilde='' home=''
-    if [[ $search == '~'*/* ]]; then
+fn bash_finish(function: &str) -> String {
+    let mut script = format!(
+        r#"{function}_finish() {{
+  local discard='' unquoted i token
+  if [[ -z $files ]]; then
+    {function}_unquote "$cur" ''
+  else
+    local prefix="$prefix"
+    {function}_unquote "$prefix" ''
+    prefix="$unquoted"
+    {function}_unquote "$value_cur" "$prefix"
+"#
+    );
+    script.push_str(
+        r#"    compopt -o filenames 2>/dev/null || :
+    local search="$unquoted" tilde='' home=''
+    if [[ $value_cur == '~'* && $search == '~'*/* ]]; then
       tilde="${search%%/*}"
       # Only expand literal account names and directory references such as ~+.
       if [[ $tilde == '~' ]]; then
@@ -781,7 +788,10 @@ const BASH_FINISH: &str = r#"_finish() {
     for i in "${!COMPREPLY[@]}"; do COMPREPLY[i]="${COMPREPLY[i]#"$discard"}"; done
   fi
 }
-"#;
+"#,
+    );
+    script
+}
 
 /// Ask the program for candidates before the static rules run. Exit status
 /// 0 makes its answer final, even when it is empty.
@@ -799,7 +809,8 @@ fn posix_dynamic(program: &ProgramSchema, function: &str, bash: bool) -> String 
         )
     }
 }
-/// Remove one level of shell quoting without evaluating anything.
+/// Remove one level of shell quoting without evaluating anything. During
+/// insertion, record the last unquoted word break relative to the given prefix.
 fn bash_unquote(function: &str) -> String {
     format!(
         r#"{function}_unquote() {{
@@ -814,7 +825,10 @@ fn bash_unquote(function: &str) -> String {
       else out+="$char"; fi
     elif [[ $char == "'" || $char == '"' ]]; then quote="$char"
     elif [[ $char == '\' && -n $text ]]; then out+="${{text:0:1}}"; text="${{text:1}}"
-    else out+="$char"; fi
+    else
+      out+="$char"
+      if (( $# == 2 )) && [[ $COMP_WORDBREAKS == *"$char"* ]]; then discard="$2$out"; fi
+    fi
   done
   unquoted="$out"
 }}
@@ -843,9 +857,9 @@ fn posix(
         let anchor = if bash { "  for ((i=" } else { "  local cur=" };
         let scan = script.rfind(anchor).unwrap_or(script.len());
         script.insert_str(scan, &posix_dynamic(program, function, bash));
-        if bash {
-            script.insert_str(0, &bash_unquote(function));
-        }
+    }
+    if bash {
+        script.insert_str(0, &bash_unquote(function));
     }
     let OperandSets {
         known,
@@ -1009,10 +1023,8 @@ fn posix(
     }
     if bash {
         script.push_str("  candidates+=(\"${extra[@]}\")\n  COMPREPLY=(); for token in \"${candidates[@]}\"; do [[ $token == \"$cur\"* ]] && COMPREPLY+=(\"$token\"); done\n  if [[ -n $files ]]; then\n    value_cur=\"$cur\"; prefix=''\n");
-        let _ = writeln!(
-            script,
-            "    {function}_finish\n  fi\n}}\n{function}{BASH_FINISH}"
-        );
+        let _ = writeln!(script, "    {function}_finish\n  fi\n}}");
+        script.push_str(&bash_finish(function));
         let _ = writeln!(script, "complete -F {function} -- {}", quote(&program.name));
     } else {
         script.push_str(

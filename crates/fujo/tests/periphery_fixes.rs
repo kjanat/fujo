@@ -332,7 +332,7 @@ mod completion {
     fn bash_reassembles_readline_words_before_matching() {
         let bash = generate(app().schema(), Shell::Bash);
         assert!(bash.contains("_comp_get_words -n =: cur prev words cword"));
-        assert!(bash.contains("[[ $COMP_WORDBREAKS == *\"$char\"* ]] && discard=\"$part\""));
+        assert!(bash.contains("[[ $COMP_WORDBREAKS == *\"$char\"* ]]; then discard=\"$2$out\""));
         let zsh = generate(app().schema(), Shell::Zsh);
         assert!(!zsh.contains("COMP_WORDBREAKS"));
     }
