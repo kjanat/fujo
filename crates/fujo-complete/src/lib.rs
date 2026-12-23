@@ -12,6 +12,7 @@ use fujo_core::schema::PathChecks;
 use fujo_core::schema::PathType;
 use fujo_core::schema::Split;
 use fujo_core::schema::ValueArity;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::Path;
 use std::str::FromStr;
@@ -159,59 +160,6 @@ impl Node {
             .map(|name| fujo_core::parse::spelling(&name))
             .collect()
     }
-    fn abbreviations(
-        &self,
-        lookup: &Lookup<'_>,
-        globals: &[GlobalFlag],
-        enabled: bool,
-    ) -> std::collections::BTreeMap<String, String> {
-        if !enabled {
-            return Default::default();
-        }
-        let names: std::collections::BTreeMap<_, _> = lookup
-            .iter()
-            .map(|(name, (flag, negated))| {
-                (
-                    fujo_core::parse::spelling(name),
-                    fujo_core::parse::spelling(if *negated {
-                        flag.negated_name.as_deref().unwrap_or(name)
-                    } else {
-                        &flag.name
-                    }),
-                )
-            })
-            .chain(
-                globals
-                    .iter()
-                    .map(|g| (g.long.to_owned(), g.long.to_owned())),
-            )
-            .filter(|(name, _)| name.starts_with("--"))
-            .collect();
-        let mut prefixes = std::collections::BTreeMap::<String, Option<String>>::new();
-        for (name, target) in &names {
-            for (end, _) in name.char_indices().skip(3) {
-                let prefix = &name[..end];
-                prefixes
-                    .entry(prefix.to_owned())
-                    .and_modify(|value| {
-                        if value.as_ref() != Some(target) {
-                            *value = None;
-                        }
-                    })
-                    .or_insert_with(|| Some(target.clone()));
-            }
-        }
-        prefixes
-            .into_iter()
-            .filter_map(|(prefix, name)| {
-                if names.contains_key(&prefix) {
-                    None
-                } else {
-                    name.map(|name| (prefix, name))
-                }
-            })
-            .collect()
-    }
     fn prepare(&self, globals: &[GlobalFlag], config: CompletionOptions) -> CompletionNode {
         let lookup = self.lookup(config.parse, globals);
         let mut forms = Vec::new();
@@ -222,18 +170,25 @@ impl Node {
                 flag.value_arity
             };
             let spelling = fujo_core::parse::spelling(name);
-            let long = spelling.starts_with("--");
-            forms.push(FlagForm {
-                spelling,
-                canonical: flag.name.clone(),
-                description: plain(&flag.description),
-                arity,
-                values: (arity != ValueArity::None).then(|| Values::of(flag)),
-                variadic: long && !negated && flag.variadic && flag.expects_value(),
-                separate_boolean: long && !negated && flag.separate_value,
-                negated: *negated,
-                global: false,
-            });
+            // The parser looks up --v by the same key as -v. Register
+            // both before resolving abbreviations, but advertise only -v.
+            let alternate = (!spelling.starts_with("--")).then(|| format!("--{name}"));
+            for spelling in std::iter::once(spelling).chain(alternate) {
+                let long = spelling.starts_with("--");
+                forms.push(FlagForm {
+                    spelling,
+                    canonical: flag.name.clone(),
+                    description: plain(&flag.description),
+                    arity,
+                    values: (arity != ValueArity::None).then(|| Values::of(flag)),
+                    allow_hyphen: flag.allow_hyphen_values,
+                    bare_only: false,
+                    variadic: long && !negated && flag.variadic && flag.expects_value(),
+                    separate_boolean: long && !negated && flag.separate_value,
+                    negated: *negated,
+                    global: false,
+                });
+            }
         }
         for global in globals {
             for spelling in std::iter::once(global.long).chain(global.short) {
@@ -247,6 +202,8 @@ impl Node {
                         ValueArity::None
                     },
                     values: global.value.map(Values::global),
+                    allow_hyphen: false,
+                    bare_only: !global.accepts_inline_value(),
                     variadic: false,
                     separate_boolean: false,
                     negated: false,
@@ -256,25 +213,56 @@ impl Node {
         }
         // Discovery order is declaration order; synthesized spellings and
         // abbreviations still parse but are not independently suggested.
+        let index: BTreeMap<_, _> = forms
+            .iter()
+            .enumerate()
+            .map(|(i, form)| (form.spelling.as_str(), i))
+            .collect();
         let visible = self
             .visible_flags()
             .flat_map(|flag| self.forms(&lookup, flag))
-            .chain(globals.iter().flat_map(|global| {
-                std::iter::once(global.long)
-                    .chain(global.short)
-                    .map(str::to_owned)
-            }))
-            .collect::<Vec<_>>();
-        let extra: Vec<_> = self
-            .abbreviations(&lookup, globals, config.abbreviate_long_options)
-            .into_iter()
-            .filter_map(|(prefix, name)| {
-                let mut form = forms.iter().find(|form| form.spelling == name)?.clone();
-                form.spelling = prefix;
-                Some(form)
-            })
+            .map(|name| index[name.as_str()])
+            .chain(
+                forms
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, form)| form.global.then_some(i)),
+            )
             .collect();
-        forms.extend(extra);
+        if config.abbreviate_long_options {
+            // Resolve ambiguity by owner, but copy the long spelling's operand
+            // rules even when the canonical name is a single letter.
+            let mut prefixes = BTreeMap::<&str, Option<usize>>::new();
+            for (&name, &i) in &index {
+                if !name.starts_with("--") {
+                    continue;
+                }
+                for (end, _) in name.char_indices().skip(3) {
+                    let prefix = &name[..end];
+                    if index.contains_key(prefix) {
+                        continue;
+                    }
+                    prefixes
+                        .entry(prefix)
+                        .and_modify(|previous| {
+                            if previous.is_some_and(|j| !forms[i].same_owner(&forms[j])) {
+                                *previous = None;
+                            }
+                        })
+                        .or_insert(Some(i));
+                }
+            }
+            let extra: Vec<_> = prefixes
+                .into_iter()
+                .filter_map(|(prefix, i)| {
+                    Some(FlagForm {
+                        spelling: prefix.to_owned(),
+                        ..forms[i?].clone()
+                    })
+                })
+                .collect();
+            forms.extend(extra);
+        }
         CompletionNode {
             path: self.path.clone(),
             guarded: self.guarded,
@@ -306,10 +294,19 @@ struct FlagForm {
     description: String,
     arity: ValueArity,
     values: Option<Values>,
+    allow_hyphen: bool,
+    bare_only: bool,
     variadic: bool,
     separate_boolean: bool,
     negated: bool,
     global: bool,
+}
+impl FlagForm {
+    fn same_owner(&self, other: &Self) -> bool {
+        self.global == other.global
+            && self.canonical == other.canonical
+            && self.negated == other.negated
+    }
 }
 struct CompletionNode {
     path: String,
@@ -317,13 +314,11 @@ struct CompletionNode {
     children: Vec<(String, String, String)>,
     positionals: Vec<Positional>,
     forms: Vec<FlagForm>,
-    visible: Vec<String>,
+    visible: Vec<usize>,
 }
 impl CompletionNode {
     fn visible_forms(&self) -> impl Iterator<Item = &FlagForm> {
-        self.visible
-            .iter()
-            .filter_map(|name| self.forms.iter().find(|form| &form.spelling == name))
+        self.visible.iter().map(|&i| &self.forms[i])
     }
     fn value_forms(&self) -> Vec<(Values, String)> {
         self.forms
@@ -382,9 +377,34 @@ impl CompletionNode {
         self.children
             .iter()
             .map(|(name, _, _)| name.clone())
-            .chain(self.visible.iter().cloned())
+            .chain(self.visible_forms().map(|form| form.spelling.clone()))
             .collect()
     }
+}
+// The first variadic operand may start with a dash if it is not a known
+// option. Later operands stop at any flag. A built-in such as --version
+// is known on its own, but --version=1 can be the first operand.
+#[derive(Default)]
+struct OperandSets {
+    known: Vec<String>,
+    hyphen: Vec<String>,
+    bare: Vec<String>,
+}
+fn operand_sets(nodes: &[CompletionNode]) -> OperandSets {
+    let mut sets = OperandSets::default();
+    for node in nodes {
+        for form in &node.forms {
+            let key = node.keyed(&form.spelling);
+            if form.allow_hyphen {
+                sets.hyphen.push(key.clone());
+            }
+            if form.bare_only && form.spelling.starts_with("--") {
+                sets.bare.push(key.clone());
+            }
+            sets.known.push(key);
+        }
+    }
+    sets
 }
 type Lookup<'a> = std::collections::BTreeMap<String, (&'a InputSchema, bool)>;
 
@@ -584,7 +604,7 @@ pub fn generate_with_config(
         .collect();
     let script = match shell {
         Shell::Bash | Shell::Zsh => posix(program, &nodes, &function, shell),
-        Shell::Fish => fish(program, &nodes, &globals, &function),
+        Shell::Fish => fish(program, &nodes, &function),
         Shell::PowerShell => powershell(program, &nodes),
     };
     let tag = program
@@ -754,11 +774,11 @@ fn posix(
     let bash = shell == Shell::Bash;
     let mut script = if bash {
         format!(
-            "{function}() {{\n  local cur prev path='' token i skip=0 pos=0 literal=0 files='' cword\n  local pending='' many='' truth=0 short_flag short_tail short_prefix short_char short_required delimiter\n  local -a words candidates=() extra=()\n  if type _comp_get_words &>/dev/null; then\n    _comp_get_words -n =: cur prev words cword\n  elif type _get_comp_words_by_ref &>/dev/null; then\n    _get_comp_words_by_ref -n =: cur prev words cword\n  else\n    words=(); cword=0\n    for ((i=0; i<${{#COMP_WORDS[@]}}; i++)); do\n      if (( i > 0 )) && [[ ${{COMP_WORDS[i]}} == =* || ${{COMP_WORDS[i]}} == :* || ${{COMP_WORDS[i-1]}} == *= || ${{COMP_WORDS[i-1]}} == *: ]]; then\n        words[${{#words[@]}}-1]+=${{COMP_WORDS[i]}}\n      else\n        words+=(\"${{COMP_WORDS[i]}}\")\n      fi\n      (( i == COMP_CWORD )) && cword=$((${{#words[@]}}-1))\n    done\n    cur=${{words[cword]}} prev=${{words[cword-1]}}\n  fi\n  for ((i=1; i<cword; i++)); do\n"
+            "{function}() {{\n  local cur prev path='' token i owner key skip=0 pos=0 literal=0 files='' cword\n  local pending='' many='' truth=0 short_flag short_tail short_prefix short_char short_required delimiter\n  local -a words candidates=() extra=()\n  if type _comp_get_words &>/dev/null; then\n    _comp_get_words -n =: cur prev words cword\n  elif type _get_comp_words_by_ref &>/dev/null; then\n    _get_comp_words_by_ref -n =: cur prev words cword\n  else\n    words=(); cword=0\n    for ((i=0; i<${{#COMP_WORDS[@]}}; i++)); do\n      if (( i > 0 )) && [[ ${{COMP_WORDS[i]}} == =* || ${{COMP_WORDS[i]}} == :* || ${{COMP_WORDS[i-1]}} == *= || ${{COMP_WORDS[i-1]}} == *: ]]; then\n        words[${{#words[@]}}-1]+=${{COMP_WORDS[i]}}\n      else\n        words+=(\"${{COMP_WORDS[i]}}\")\n      fi\n      (( i == COMP_CWORD )) && cword=$((${{#words[@]}}-1))\n    done\n    cur=${{words[cword]}} prev=${{words[cword-1]}}\n  fi\n  for ((i=1; i<cword; i++)); do\n"
         )
     } else {
         format!(
-            "#compdef {}\n{function}() {{\n  local cur=\"$words[CURRENT]\" prev=\"$words[CURRENT-1]\" path='' token i skip=0 pos=0 literal=0 files=''\n  local pending='' many='' truth=0 short_flag short_tail short_prefix short_char short_required delimiter\n  local -a candidates extra commands flags\n  for ((i=2; i<CURRENT; i++)); do\n",
+            "#compdef {}\n{function}() {{\n  local cur=\"$words[CURRENT]\" prev=\"$words[CURRENT-1]\" path='' token i owner key skip=0 pos=0 literal=0 files=''\n  local pending='' many='' truth=0 short_flag short_tail short_prefix short_char short_required delimiter\n  local -a candidates extra commands flags\n  for ((i=2; i<CURRENT; i++)); do\n",
             program.name
         )
     };
@@ -770,7 +790,40 @@ fn posix(
             script.insert_str(0, &bash_unquote(function));
         }
     }
-    script.push_str("    token=\"${words[i]}\"\n    (( skip )) && { skip=0; pending=''; continue; }\n    (( literal )) && { pos=$((pos+1)); continue; }\n    [[ $token == -- ]] && { literal=1; many=''; continue; }\n    if (( truth )); then truth=0; case \"$token\" in true|false|1|0) continue ;; esac; fi\n    if [[ -n $many ]]; then [[ $token == -?* ]] || continue; many=''; fi\n" );
+    let OperandSets {
+        known,
+        hyphen,
+        bare,
+    } = operand_sets(nodes);
+    let patterns = |items: &[String]| {
+        if items.is_empty() {
+            "''".into()
+        } else {
+            items.iter().map(|s| quote(s)).collect::<Vec<_>>().join("|")
+        }
+    };
+    let _ = writeln!(
+        script,
+        r#"    token="${{words[i]}}"
+    if (( skip )); then
+      skip=0
+      owner="$path:$pending"
+      pending=''
+      if [[ $token != -- ]]; then
+        [[ $token == -?* ]] || continue
+        case "$owner" in {}) continue ;; esac
+        if [[ -n $many ]]; then
+          if [[ $token == --* ]]; then key="${{token%%=*}}"; else key="${{token:0:2}}"; fi
+          if [[ $token == --*=* ]]; then case "$path:$key" in {}) continue ;; esac; fi
+          case "$path:$key" in {}) ;; *) continue ;; esac
+        fi
+      fi
+    fi"#,
+        patterns(&hyphen),
+        patterns(&bare),
+        patterns(&known)
+    );
+    script.push_str("    (( literal )) && { pos=$((pos+1)); continue; }\n    [[ $token == -- ]] && { literal=1; many=''; continue; }\n    if (( truth )); then truth=0; case \"$token\" in true|false|1|0) continue ;; esac; fi\n    if [[ -n $many ]]; then [[ $token == -?* ]] || continue; many=''; fi\n" );
     script.push_str(&posix_short(nodes));
     script.push_str("    if [[ -n $short_flag ]]; then [[ -z $short_tail && $short_required == 1 ]] && { skip=1; pending=\"$short_flag\"; }; continue; fi\n    case \"$path:$token\" in\n");
     for node in nodes {
@@ -1030,14 +1083,23 @@ fn fish_dynamic_action(fixed: &Values, function: &str) -> String {
     fish_quote(&format!("({function}_dynamic{fallback})"))
 }
 
-fn fish(
-    program: &ProgramSchema,
-    nodes: &[CompletionNode],
-    globals: &[GlobalFlag],
-    function: &str,
-) -> String {
+fn fish(program: &ProgramSchema, nodes: &[CompletionNode], function: &str) -> String {
+    let OperandSets {
+        known,
+        hyphen,
+        bare,
+    } = operand_sets(nodes);
+    let fish_keys = |keys: &[String]| {
+        keys.iter()
+            .map(|key| fish_quote(key))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     let mut script = format!(
-        "function {function}_state\n  set -l tokens (commandline -opc)\n  set -e tokens[1]\n  set -l path ''\n  set -l skip 0\n  set -l pending ''\n  set -l pos 0\n  set -l literal 0\n  set -l many ''\n  set -l truth 0\n  for token in $tokens\n    if test $skip -eq 1\n      set skip 0\n      set pending ''\n      continue\n    end\n    if test $literal -eq 1\n      set pos (math $pos + 1)\n      continue\n    end\n    if test \"$token\" = --\n      set literal 1\n      set many ''\n      continue\n    end\n    if test $truth -eq 1\n      set truth 0\n      if contains -- \"$token\" true false 1 0\n        continue\n      end\n    end\n    if test -n \"$many\"\n      if not string match -qr -- '^-.+' \"$token\"\n        continue\n      end\n      set many ''\n    end\n    set -l short ({function}_short \"$path\" \"$token\")\n    if test (count $short) -eq 4\n      if test -z \"$short[2]\"; and test \"$short[4]\" = 1\n        set skip 1\n        set pending \"$short[1]\"\n      end\n      continue\n    end\n    switch \"$path:$token\"\n"
+        "function {function}_state\n  set -l tokens (commandline -opc)\n  set -e tokens[1]\n  set -l path ''\n  set -l skip 0\n  set -l pending ''\n  set -l pos 0\n  set -l literal 0\n  set -l many ''\n  set -l truth 0\n  for token in $tokens\n    if test $skip -eq 1\n      set skip 0\n      set -l owner \"$path:$pending\"\n      set pending ''\n      if test \"$token\" != --\n        string match -qr -- '^-.+' \"$token\"; or continue\n        contains -- \"$owner\" {hyphen}; and continue\n        if test -n \"$many\"\n          set -l key (string sub -l 2 -- \"$token\")\n          if test \"$key\" = --\n            set key (string replace -r '=.*$' '' -- \"$token\")\n          end\n          if string match -q -- '--*=*' \"$token\"; and contains -- \"$path:$key\" {bare}\n            continue\n          end\n          contains -- \"$path:$key\" {known}; or continue\n        end\n      end\n    end\n    if test $literal -eq 1\n      set pos (math $pos + 1)\n      continue\n    end\n    if test \"$token\" = --\n      set literal 1\n      set many ''\n      continue\n    end\n    if test $truth -eq 1\n      set truth 0\n      if contains -- \"$token\" true false 1 0\n        continue\n      end\n    end\n    if test -n \"$many\"\n      if not string match -qr -- '^-.+' \"$token\"\n        continue\n      end\n      set many ''\n    end\n    set -l short ({function}_short \"$path\" \"$token\")\n    if test (count $short) -eq 4\n      if test -z \"$short[2]\"; and test \"$short[4]\" = 1\n        set skip 1\n        set pending \"$short[1]\"\n      end\n      continue\n    end\n    switch \"$path:$token\"\n",
+        bare = fish_keys(&bare),
+        known = fish_keys(&known),
+        hyphen = fish_keys(&hyphen)
     );
     for node in nodes {
         for form in node.variadic_forms() {
@@ -1108,10 +1170,15 @@ fn fish(
         }
         for form in node.visible_forms().filter(|form| !form.global) {
             let long = form.spelling.starts_with("--");
-            let allowed = quote(&format!(
-                "{function}{suffix}; and {function}_allowed {}",
-                quote(&form.canonical)
-            ));
+            // Fish memoizes each -n condition for just one completion pass.
+            let allowed = format!(
+                "{condition} -n {function}_refresh -n {}",
+                quote(&format!(
+                    "not contains -- {} ${}_blocked",
+                    quote(&form.canonical),
+                    function
+                ))
+            );
             let condition = if node.guarded && !form.negated {
                 &allowed
             } else {
@@ -1144,9 +1211,10 @@ fn fish(
                 );
             }
         }
-        for form in node.forms.iter().filter(|form| {
-            form.spelling.starts_with("--") && !node.visible.contains(&form.spelling)
-        }) {
+        for (i, form) in node.forms.iter().enumerate() {
+            if !form.spelling.starts_with("--") || node.visible.contains(&i) {
+                continue;
+            }
             let Some(values) = &form.values else { continue };
             let condition = fish_quote(&format!(
                 "{function}_operand {}{suffix}",
@@ -1204,22 +1272,25 @@ fn fish(
             );
         }
     }
-    for global in globals {
+    // Fish registers a global once for the whole program and pairs its
+    // adjacent long and short forms in a single native declaration.
+    let mut globals = nodes[0].visible_forms().filter(|f| f.global).peekable();
+    while let Some(long) = globals.next() {
         let _ = write!(
             script,
             "complete -c {program_name} -l {}",
-            quote(global.long.trim_start_matches('-'))
+            quote(&long.canonical)
         );
-        if let Some(short) = global.short {
-            let _ = write!(script, " -s {}", quote(short.trim_start_matches('-')));
+        let short = globals.next_if(|next| next.same_owner(long));
+        if let Some(short) = short {
+            let _ = write!(
+                script,
+                " -s {}",
+                quote(short.spelling.trim_start_matches('-'))
+            );
         }
-        if let Some(value) = global.value {
-            script.push_str(&fish_values(
-                &Values::global(value),
-                function,
-                ValueArity::Required,
-                global.short.is_some(),
-            ));
+        if let Some(value) = &long.values {
+            script.push_str(&fish_values(value, function, long.arity, short.is_some()));
         }
         script.push('\n');
     }
@@ -1260,7 +1331,15 @@ end
         );
         let _ = write!(
             script,
-            "function {function}_allowed --argument-names flag\n  set -l words (commandline -opc)\n  set -e words[1]\n  set -l line (string join \\n -- $words)\n  if not set -q __{function}_line; or test \"$__{function}_line\" != \"$line\"\n    set -g __{function}_line \"$line\"\n    set -g __{function}_blocked (command {program_name} __complete --blocked-flags -- $words 2>/dev/null)\n  end\n  not contains -- \"$flag\" $__{function}_blocked\nend\n"
+            r#"function {function}_refresh
+  set -l words (commandline -opc)
+  set -e words[1]
+  set -l blocked (command {program_name} __complete --blocked-flags -- $words 2>/dev/null)
+  or set blocked
+  set -g {function}_blocked $blocked
+  return 0
+end
+"#
         );
     }
     script
@@ -1353,6 +1432,11 @@ fn ps_values(values: &Values) -> String {
 }
 
 fn powershell(program: &ProgramSchema, nodes: &[CompletionNode]) -> String {
+    let OperandSets {
+        known,
+        hyphen,
+        bare,
+    } = operand_sets(nodes);
     // Probe empty-result support through options, without registering a command.
     let mut script = format!(
         r#"& {{
@@ -1388,7 +1472,17 @@ fn powershell(program: &ProgramSchema, nodes: &[CompletionNode]) -> String {
     $end = $element.Extent.EndOffset
   }}
   foreach ($token in $tokens) {{
-    if ($skip) {{ $skip = $false; $pending = ''; $previous = $token; continue }}
+    if ($skip) {{
+      $skip = $false; $owner = "${{path}}:$pending"; $pending = ''; $previous = $token
+      if ($token -ne '--') {{
+        if ($token -notlike '-?*' -or $owner -cin @({hyphen})) {{ continue }}
+        if ($many) {{
+          $key = if ($token.StartsWith('--')) {{ $token.Split('=')[0] }} else {{ $token.Substring(0, 2) }}
+          if ($token -like '--*=*' -and "${{path}}:$key" -cin @({bare})) {{ continue }}
+          if ("${{path}}:$key" -cnotin @({known})) {{ continue }}
+        }}
+      }}
+    }}
     if ($literal) {{ $pos++; $previous = $token; continue }}
     if ($token -eq '--') {{ $literal = $true; $many = ''; $previous = $token; continue }}
     if ($truth) {{ $truth = $false; if ($token -cin @('true', 'false', '1', '0')) {{ $previous = $token; continue }} }}
@@ -1401,6 +1495,9 @@ fn powershell(program: &ProgramSchema, nodes: &[CompletionNode]) -> String {
     switch -CaseSensitive ("${{path}}:$token") {{
 "#,
         ps_quote(&program.name),
+        bare = ps_words(&bare),
+        known = ps_words(&known),
+        hyphen = ps_words(&hyphen),
         short = ps_short(nodes)
     );
     for node in nodes {

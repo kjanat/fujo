@@ -58,6 +58,15 @@ fn short_aliases_are_case_sensitive() {
             .code,
         "UNKNOWN_FLAG"
     );
+    let long = |name: &str| {
+        parse(
+            &schema,
+            &[name.into(), "value".into()],
+            ParseOptions::default(),
+        )
+    };
+    assert!(long("--S").unwrap().flag("format").present);
+    assert_eq!(long("--s").unwrap_err().code, "UNKNOWN_FLAG");
     #[cfg(feature = "completion")]
     for shell in [
         fujo::completion::Shell::Bash,
@@ -67,7 +76,8 @@ fn short_aliases_are_case_sensitive() {
     ] {
         let script =
             fujo::completion::generate(&ProgramSchema::new("demo").default(schema.clone()), shell);
-        assert!(!script.contains(":--S"));
+        assert!(script.contains(":--S"), "{shell:?}");
+        assert!(!script.contains(":--s"));
         assert!(!script.contains(":-s"));
     }
 }

@@ -125,6 +125,15 @@ pub struct GlobalFlag<'a> {
     pub value: Option<GlobalValue>,
     pub description: &'static str,
 }
+impl GlobalFlag<'_> {
+    /// Whether a token like `--name=value` is intercepted by the host.
+    pub fn accepts_inline_value(&self) -> bool {
+        matches!(
+            self.long,
+            "--help" | "--json" | "--quiet" | "--config" | "--completions"
+        )
+    }
+}
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 pub struct ProgramSchema {
