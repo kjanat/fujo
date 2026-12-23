@@ -297,6 +297,15 @@ pub fn effective_flag_lookup<'a>(
 fn flag_shaped(token: &OsStr) -> bool {
     token.as_encoded_bytes().starts_with(b"-") && token != "-"
 }
+/// A bare short flag has no inline value. An explicit `-c=` has an empty one.
+fn short_value(raw: &OsStr, valid: &str, end: usize) -> Option<OsString> {
+    if end == raw.len() {
+        return None;
+    }
+    let start = end + usize::from(valid[end..].starts_with('='));
+    os_strip_prefix(raw, &valid[..start])
+}
+
 /// The final flag of an option token, with its inline (possibly native) value.
 /// Earlier members of a short cluster are independent switches.
 pub fn match_flag<'a>(
@@ -316,9 +325,8 @@ pub fn match_flag<'a>(
     for (offset, c) in chars.char_indices() {
         let (flag, negated) = lookup.get(&c.to_string()).copied()?;
         let end = offset + c.len_utf8();
-        let tail = os_strip_prefix(&raw, &chars[..end])?;
-        if (!negated && flag.expects_value()) || tail.is_empty() {
-            return Some((flag, negated, (!tail.is_empty()).then_some(tail)));
+        if (!negated && flag.expects_value()) || end == raw.len() {
+            return Some((flag, negated, short_value(&raw, chars, end)));
         }
     }
     None
@@ -622,10 +630,9 @@ pub fn parse_os(
                             vec![Occurrence::Value(json!(true))]
                         }
                     } else {
-                        let tail = os_strip_prefix(chars, &valid[..offset + c.len_utf8()])
-                            .expect("short prefix");
-                        let value = if !tail.is_empty() {
-                            &tail
+                        let inline = short_value(chars, valid, offset + c.len_utf8());
+                        let value = if let Some(value) = &inline {
+                            value
                         } else if flag.value_arity == ValueArity::Optional {
                             record(
                                 &mut parsed.flag_occurrences,

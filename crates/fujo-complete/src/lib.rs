@@ -813,7 +813,7 @@ fn posix(
     script.push_str("      *) [[ $token == -?* ]] || pos=$((pos+1)) ;;\n    esac\n  done\n  local value_cur=\"$cur\" prefix='' value_flag=\"$pending\"\n  [[ -z $value_flag && -n $many && $cur != -?* ]] && value_flag=\"$many\"\n  if [[ $cur == --*=* ]]; then value_flag=\"${cur%%=*}\"; value_cur=\"${cur#*=}\"; prefix=\"${cur%%=*}=\"; fi\n");
     script.push_str("  token=\"$cur\"\n");
     script.push_str(&posix_short(nodes));
-    script.push_str("  if [[ -n $short_flag && -n $short_tail ]]; then value_flag=\"$short_flag\"; value_cur=\"$short_tail\"; prefix=\"$short_prefix\"; fi\n");
+    script.push_str("  if [[ -n $short_flag && -n $short_tail ]]; then\n    value_flag=\"$short_flag\"; value_cur=\"$short_tail\"; prefix=\"$short_prefix\"\n    if [[ $value_cur == '='* ]]; then value_cur=\"${value_cur#=}\"; prefix+='='; fi\n  fi\n");
     script.push_str("  if (( ! literal )); then\n  case \"$path:$value_flag\" in\n");
     for node in nodes {
         for (values, forms) in grouped_forms(node.value_forms()) {
@@ -947,6 +947,10 @@ fn fish_collection(function: &str) -> String {
       set -l short ({function}_short "$state[3]" "$value_cur")
       if test (count $short) -ge 3
         set value_cur "$short[2]"
+        if string match -q -- '=*' "$value_cur"
+          set prefix '='
+          set value_cur (string sub -s 2 -- "$value_cur")
+        end
       end
     end
   end
@@ -1121,7 +1125,7 @@ fn fish(
                 fish_quote(&form.description)
             );
             if let Some(values) = &form.values {
-                script.push_str(&fish_values(values, function, form.arity));
+                script.push_str(&fish_values(values, function, form.arity, !long));
             }
             script.push('\n');
             if !long
@@ -1136,7 +1140,7 @@ fn fish(
                     script,
                     "complete -c {program_name} -n {attached} -s {}{}",
                     fish_quote(form.spelling.trim_start_matches('-')),
-                    fish_values(values, function, ValueArity::Required)
+                    fish_values(values, function, ValueArity::Required, true)
                 );
             }
         }
@@ -1152,7 +1156,7 @@ fn fish(
                 script,
                 "complete -c {program_name} -n {condition} -l {}{}",
                 fish_quote(form.spelling.trim_start_matches('-')),
-                fish_values(values, function, form.arity)
+                fish_values(values, function, form.arity, false)
             );
         }
         // A variadic spelling retains the same value metadata for later operands.
@@ -1214,6 +1218,7 @@ fn fish(
                 &Values::global(value),
                 function,
                 ValueArity::Required,
+                global.short.is_some(),
             ));
         }
         script.push('\n');
@@ -1231,19 +1236,45 @@ fn fish(
     if program.has_dynamic_completion() {
         let _ = write!(
             script,
-            "function {function}_dynamic\n  set -l words (commandline -opc)\n  set -e words[1]\n  set -l current (commandline -ct)\n  command {program_name} __complete --value-only -- $words \"$current\" 2>/dev/null\nend\nfunction {function}_allowed --argument-names flag\n  set -l words (commandline -opc)\n  set -e words[1]\n  set -l line (string join \\n -- $words)\n  if not set -q __{function}_line; or test \"$__{function}_line\" != \"$line\"\n    set -g __{function}_line \"$line\"\n    set -g __{function}_blocked (command {program_name} __complete --blocked-flags -- $words 2>/dev/null)\n  end\n  not contains -- \"$flag\" $__{function}_blocked\nend\n"
+            r#"function {function}_dynamic
+  set -l words (commandline -opc)
+  set -e words[1]
+  set -l current (commandline -ct)
+  set -l candidates (command {program_name} __complete --value-only -- $words "$current" 2>/dev/null)
+  or return $status
+  # Fish supplies the short flag letters but treats '=' as part of the operand.
+  set -l prefix ''
+  if string match -qr -- '^-[^-].*=' "$current"
+    set -l state ({function}_state)
+    set -l short ({function}_short "$state[3]" "$current")
+    if test "$state[2]" = 0; and string match -q -- '=*' "$short[2]"
+      set prefix '='
+    end
+  end
+  for candidate in $candidates
+    printf '%s%s\n' "$prefix" "$candidate"
+  end
+  return 0
+end
+"#
+        );
+        let _ = write!(
+            script,
+            "function {function}_allowed --argument-names flag\n  set -l words (commandline -opc)\n  set -e words[1]\n  set -l line (string join \\n -- $words)\n  if not set -q __{function}_line; or test \"$__{function}_line\" != \"$line\"\n    set -g __{function}_line \"$line\"\n    set -g __{function}_blocked (command {program_name} __complete --blocked-flags -- $words 2>/dev/null)\n  end\n  not contains -- \"$flag\" $__{function}_blocked\nend\n"
         );
     }
     script
 }
-fn fish_values(values: &Values, function: &str, arity: ValueArity) -> String {
+fn fish_values(values: &Values, function: &str, arity: ValueArity, short: bool) -> String {
     let exclusive = if arity == ValueArity::Optional {
         " -f"
     } else {
         " -x"
     };
     match values {
-        Values::Directories | Values::Collection { .. } => format!(
+        // Fish includes the optional '=' in short operands when matching candidates.
+        Values::Choices(choices) if !short => format!("{exclusive} -a {}", fish_words(choices)),
+        Values::Directories | Values::Choices(_) | Values::Collection { .. } => format!(
             "{exclusive} -a {}",
             fish_collection_action(values, function)
         ),
@@ -1257,7 +1288,6 @@ fn fish_values(values: &Values, function: &str, arity: ValueArity) -> String {
             " -r -F"
         }
         .into(),
-        Values::Choices(choices) => format!("{exclusive} -a {}", fish_words(choices)),
     }
 }
 
@@ -1426,7 +1456,7 @@ fn powershell(program: &ProgramSchema, nodes: &[CompletionNode]) -> String {
             ps_quote(&program.name)
         );
     }
-    script.push_str("  $valueFlag = $pending; $valueCur = $wordToComplete; $prefix = ''\n  if (-not $valueFlag -and $many -and $wordToComplete -notlike '-?*') { $valueFlag = $many }\n  if ($wordToComplete.StartsWith('--') -and $wordToComplete.Contains('=')) { $index = $wordToComplete.IndexOf('='); $valueFlag = $wordToComplete.Substring(0, $index); $valueCur = $wordToComplete.Substring($index+1); $prefix = $valueFlag + '=' }\n  $parsedShort = & $short $wordToComplete $path\n  if ($parsedShort -and $parsedShort.Tail) { $valueFlag = $parsedShort.Flag; $valueCur = $parsedShort.Tail; $prefix = $parsedShort.Prefix }\n  if (-not $literal) {\n    switch -CaseSensitive (\"${path}:$valueFlag\") {\n");
+    script.push_str("  $valueFlag = $pending; $valueCur = $wordToComplete; $prefix = ''\n  if (-not $valueFlag -and $many -and $wordToComplete -notlike '-?*') { $valueFlag = $many }\n  if ($wordToComplete.StartsWith('--') -and $wordToComplete.Contains('=')) { $index = $wordToComplete.IndexOf('='); $valueFlag = $wordToComplete.Substring(0, $index); $valueCur = $wordToComplete.Substring($index+1); $prefix = $valueFlag + '=' }\n  $parsedShort = & $short $wordToComplete $path\n  if ($parsedShort -and $parsedShort.Tail) {\n    $valueFlag = $parsedShort.Flag; $valueCur = $parsedShort.Tail; $prefix = $parsedShort.Prefix\n    if ($valueCur.StartsWith('=')) { $valueCur = $valueCur.Substring(1); $prefix += '=' }\n  }\n  if (-not $literal) {\n    switch -CaseSensitive (\"${path}:$valueFlag\") {\n");
     for node in nodes {
         for (values, forms) in grouped_forms(node.value_forms()) {
             let action = ps_values(&values);

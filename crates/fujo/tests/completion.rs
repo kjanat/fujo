@@ -690,6 +690,8 @@ fn short_clusters_consume_attached_and_separate_operands() {
             &["demo", "flags", "-vovalue", "f"],
             &["demo", "flags", "-vs", "f"],
             &["demo", "flags", "-vsf"],
+            &["demo", "flags", "-vs=f"],
+            &["demo", "flags", "-vo=in"],
             &["demo", "flags", "-v", "f"],
             &["demo", "flags", "-vc", "true", "f"],
             &["demo", "flags", "-vN", "f"],
@@ -697,7 +699,19 @@ fn short_clusters_consume_attached_and_separate_operands() {
             &["demo", "flags", "--", "-vo", "f"],
         ],
         &[
-            "fast", "fast", "fast", "fast", "fast", "-vsfast", "fast", "fast", "fast", "foo", "foo",
+            "fast",
+            "fast",
+            "fast",
+            "fast",
+            "fast",
+            "-vsfast",
+            "-vs=fast",
+            "-vo=input.txt",
+            "fast",
+            "fast",
+            "fast",
+            "foo",
+            "foo",
         ],
     );
 }
@@ -717,6 +731,7 @@ fn collection_completions_preserve_keys_and_prior_elements() {
             &["demo", "collections", "slow::f"],
             &["demo", "collections", "--", "slow::f"],
             &["demo", "collections", "-vmoutput=f"],
+            &["demo", "collections", "-vm=output=f"],
             &["demo", "collections", "--mode", "output"],
         ],
         &[
@@ -730,6 +745,7 @@ fn collection_completions_preserve_keys_and_prior_elements() {
             "slow::fast",
             "slow::fast",
             "-vmoutput=fast",
+            "-vm=output=fast",
             "",
         ],
     );
@@ -808,6 +824,7 @@ fn optional_values_only_complete_attached_operands() {
         &["demo", "-C", "in"],
         &["demo", "--color=al"],
         &["demo", "-Cal"],
+        &["demo", "-C=al"],
     ];
     for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
         let results = completion_results(&app, shell, cases);
@@ -817,7 +834,8 @@ fn optional_values_only_complete_attached_operands() {
                 vec!["input.txt"],
                 vec!["input.txt"],
                 vec!["--color=always"],
-                vec!["-Calways"]
+                vec!["-Calways"],
+                vec!["-C=always"]
             ],
             "{shell:?}"
         );
@@ -1522,6 +1540,55 @@ fn dynamic_results(shell: Shell, cases: &[&[&str]]) -> Vec<Vec<String>> {
 
 #[test]
 #[cfg(feature = "shell-tests")]
+fn fish_completes_dynamic_short_values() {
+    let app = cli("demo").completions().command(
+        command("run")
+            .flag(flag::boolean("verbose").alias("v"))
+            .flag(
+                flag::string("color")
+                    .alias("c")
+                    .suggestions(["never"])
+                    .complete(fixed(&["always", "auto"])),
+            ),
+    );
+    let cases: &[&[&str]] = &[
+        &["demo", "run", "-cal"],
+        &["demo", "run", "-c=al"],
+        &["demo", "run", "-vc=al"],
+        &["demo", "run", "-c="],
+        &["demo", "run", "-c", "al"],
+        &["demo", "run", "--color=al"],
+        &["demo", "run", "-c=ne"],
+    ];
+    // Missing callback falls back to static choices, a successful empty reply does not.
+    assert_eq!(
+        completion_results(&app, Shell::Fish, &[&["demo", "run", "-c=ne"]]),
+        [vec!["-c=never"]]
+    );
+    let dir = workspace();
+    install(&app, dir.path(), cases);
+    let results = script_results_in(
+        dir.path(),
+        Shell::Fish,
+        cases,
+        generate(app.schema(), Shell::Fish),
+    );
+    assert_eq!(
+        results,
+        [
+            vec!["-calways"],
+            vec!["-c=always"],
+            vec!["-vc=always"],
+            vec!["-c=always", "-c=auto"],
+            vec!["always"],
+            vec!["--color=always"],
+            vec![],
+        ]
+    );
+}
+
+#[test]
+#[cfg(feature = "shell-tests")]
 fn every_shell_completes_dynamic_and_suggested_values() {
     let cases: &[&[&str]] = &[
         &["repo", "switch", "ma"],
@@ -1693,6 +1760,8 @@ fn the_short_form_of_a_variadic_flag_takes_one_completed_value() {
     assert_eq!(ask(&app, &[], &["build", "-i", ""]), paths);
     assert_eq!(ask(&app, &[], &["build", "-i", "src", ""]), profiles);
     assert_eq!(ask(&app, &[], &["build", "-isrc", ""]), profiles);
+    assert_eq!(ask(&app, &[], &["build", "-i=s"]), (0, list(&["-i=src"])));
+    assert_eq!(ask(&app, &[], &["build", "-i=", ""]), profiles);
     // A dash-prefixed word is never the short form's value.
     assert_eq!(ask(&app, &[], &["build", "-i", "--x"]), (1, vec![]));
 }
