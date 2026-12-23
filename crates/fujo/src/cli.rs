@@ -37,7 +37,7 @@ use crate::typed::Pipeline;
 use crate::typed::StageInfo;
 pub use fujo_core::command::Builtins;
 pub use fujo_core::command::ProgramSchema;
-use fujo_core::command::with_flags;
+use fujo_core::command::{propagated_flags, with_flags};
 use fujo_core::parse::os_strip_prefix;
 use serde::Serialize;
 use std::ffi::{OsStr, OsString};
@@ -493,19 +493,19 @@ impl Cli {
         };
         // Config extraction also depends on operand ownership. Probe each
         // effective scope independently, and accept only a self-consistent route.
-        let mut scopes = vec![(vec![], self.schema.root_command())];
+        let mut scopes = vec![(vec![], self.schema.root_command().flags)];
         fn visit(
             children: &[CommandSchema],
             inherited: &[InputSchema],
             path: &[String],
-            scopes: &mut Vec<(Vec<String>, CommandSchema)>,
+            scopes: &mut Vec<(Vec<String>, Vec<InputSchema>)>,
         ) {
             for child in children {
-                let schema = with_flags(child.clone(), inherited);
+                let flags = child.effective_flags(inherited);
                 let mut path = path.to_vec();
                 path.push(child.name.clone());
-                visit(&schema.commands, &schema.inherited_flags(), &path, scopes);
-                scopes.push((path, schema));
+                visit(&child.commands, &propagated_flags(&flags), &path, scopes);
+                scopes.push((path, flags));
             }
         }
         visit(
@@ -515,8 +515,8 @@ impl Cli {
             &mut scopes,
         );
         let mut result = None;
-        for (route, schema) in scopes {
-            let mask = owned(&schema.flags);
+        for (route, flags) in scopes {
+            let mask = owned(&flags);
             let mut probe = Args {
                 tokens: argv.to_vec(),
                 owned: mask.clone(),
@@ -1107,14 +1107,14 @@ impl Cli {
             // never determine each other's operand arity.
             let child_inherited = selected.filter(|_| matched).map_or_else(
                 || inherited.clone(),
-                |parent| with_flags(parent.schema.clone(), &inherited).inherited_flags(),
+                |parent| propagated_flags(&parent.schema.effective_flags(&inherited)),
             );
             let globals = self.schema.global_flags();
             let matches: Vec<_> = children
                 .iter()
                 .filter_map(|child| {
-                    let effective = with_flags(child.schema.clone(), &child_inherited);
-                    let index = command_index(&rest, &effective.flags, options, &globals)?;
+                    let effective = child.schema.effective_flags(&child_inherited);
+                    let index = command_index(&rest, &effective, options, &globals)?;
                     let name = &rest.tokens[index];
                     (name == child.schema.name.as_str()
                         || child
@@ -1143,7 +1143,7 @@ impl Cli {
                 matched = true;
                 route.push(command.schema.name.clone());
                 if let Some(parent) = parent {
-                    inherited = with_flags(parent.schema.clone(), &inherited).inherited_flags();
+                    inherited = child_inherited;
                     steps.extend(parent.steps.clone());
                     stages.extend(parent.stages.clone());
                 }
@@ -1155,7 +1155,7 @@ impl Cli {
             } else {
                 let flags = selected.map_or_else(
                     || inherited.clone(),
-                    |c| with_flags(c.schema.clone(), &inherited).flags,
+                    |c| c.schema.effective_flags(&inherited),
                 );
                 let Some(index) = command_index(&rest, &flags, options, &globals) else {
                     break;

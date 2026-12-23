@@ -558,7 +558,8 @@ for a longer delimiter. The macro rejects empty strings at compile time.
 ## Commands and application state
 
 Register commands with `Cli::command()`, nest them with `group(...).command(...)`,
-and select a single-command entry point with `.default()`. Flags registered on
+and select a single-command entry point with `.default()`. A default command
+must be a leaf. Register named commands alongside it on the CLI. Flags registered on
 `Cli` are global. `.propagate()` makes a command's flag available to descendants.
 Dispatch treats flag operands as values even when they match a command name.
 

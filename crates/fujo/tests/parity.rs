@@ -3520,3 +3520,107 @@ fn builtin_spelling_cannot_claim_a_following_builtin_as_an_application_operand()
     assert!(result.success(), "{result:?}");
     assert!(!result.stdout.contains("Usage:"), "{result:?}");
 }
+
+#[test]
+fn root_help_only_advertises_global_spellings_that_work_on_every_route() {
+    for default in [false, true] {
+        let global = flag::boolean("colorMode");
+        let local = flag::boolean("color-mode");
+        let mut app = Cli::new("tool").flag(global.clone()).command(
+            Command::new("group")
+                .command(Command::new("build").flag(local.clone()).action(|_| Ok(()))),
+        );
+        if default {
+            app = app.default(Command::new("run").action(|_| Ok(())));
+        }
+        let direct = fujo::help::root_help(app.schema(), &HelpOptions::default());
+        let runtime = app.execute(["--help"], RunOptions::default()).stdout;
+        assert_eq!(direct, runtime);
+        assert!(direct.contains("--colorMode"), "{direct}");
+        assert!(!direct.contains("--color-mode"), "{direct}");
+        for (name, value) in [("--colorMode", true), ("--color-mode", false)] {
+            let resolved = app
+                .execute(["group", "build", name], RunOptions::default())
+                .resolved
+                .unwrap();
+            assert_eq!(resolved.get(&global).unwrap(), value);
+            assert_ne!(resolved.get(&local).unwrap(), value);
+        }
+    }
+}
+
+#[test]
+fn root_help_inherits_environment_prefix_unless_overridden() {
+    for default in [false, true] {
+        let mut app = Cli::new("tool")
+            .env_prefix_as("ACME_")
+            .flag(flag::string("region").env("REGION"))
+            .flag(flag::string("home").env("HOME").env_absolute())
+            .command(Command::new("build"));
+        if default {
+            app = app.default(Command::new("run"));
+        }
+        let mut options = HelpOptions::default();
+        let direct = fujo::help::root_help(app.schema(), &options);
+        assert_eq!(
+            direct,
+            app.execute(["--help"], RunOptions::default()).stdout
+        );
+        assert!(
+            direct.contains("ACME_REGION") && direct.contains("env: HOME"),
+            "{direct}"
+        );
+        options.env_prefix = Some("ALT_".into());
+        let overridden = fujo::help::root_help(app.schema(), &options);
+        assert!(
+            overridden.contains("ALT_REGION") && overridden.contains("env: HOME"),
+            "{overridden}"
+        );
+    }
+}
+
+#[test]
+fn default_commands_cannot_own_unreachable_children() {
+    let app = Cli::new("demo").default(Command::new("run").command(Command::new("hidden-route")));
+    let err = app.schema().validate().unwrap_err();
+    assert_eq!(err.code, "INVALID_SCHEMA");
+    assert!(err.message.contains("default command"));
+    assert_eq!(app.validate().unwrap_err().message, err.message);
+    assert_eq!(
+        app.execute(["--help"], RunOptions::default())
+            .error
+            .unwrap()
+            .code,
+        "INVALID_SCHEMA"
+    );
+}
+
+#[test]
+fn descendants_keep_the_original_position_of_shared_globals() {
+    let global = flag::boolean("verbose");
+    let app = Cli::new("tool").flag(global.clone()).command(
+        Command::new("group")
+            .flag(flag::boolean("mode").propagate())
+            .flag(global)
+            .command(Command::new("leaf").action(|_| Ok(()))),
+    );
+    let args = ["group", "leaf", "--help"];
+    let Inspection::CommandHelp { schema, .. } = app.inspect(args, RunOptions::default()) else {
+        panic!("expected command help")
+    };
+    assert_eq!(
+        schema
+            .flags
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+        ["verbose", "mode"]
+    );
+    let mut options = RunOptions::default();
+    options.help = HelpOptions::default().flag_order(fujo::help::FlagOrder::Declaration);
+    let help = app.execute(args, options).stdout;
+    assert!(
+        help.find("--verbose").unwrap() < help.find("--mode").unwrap(),
+        "{help}"
+    );
+}
