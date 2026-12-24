@@ -62,7 +62,7 @@ required-features = ["completion"]
 fujo-complete         = { workspace = true, optional = true }
 fujo-core.workspace   = true
 fujo-output.workspace = true
-rpassword             = { version = "7", optional = true }
+rpassword             = { version = "8", optional = true }
 serde.workspace       = true
 serde_json.workspace  = true
 terminal_size         = { version = "0.4", optional = true }
